@@ -364,12 +364,15 @@ class OwnedLabCollector {
     final installers = value['androidInstallerPackages'];
     final libraries = value['androidNativeLibraryDigests'];
     final images = value['iosBundledImages'];
+    final teams = value['iosTeamIdentifiers'];
     if ((installers != null &&
             (installers is! List ||
                 installers.any((item) => item is! String))) ||
         (libraries != null && libraries is! Map) ||
         (images != null &&
-            (images is! List || images.any((item) => item is! String)))) {
+            (images is! List || images.any((item) => item is! String))) ||
+        (teams != null &&
+            (teams is! List || teams.any((item) => item is! String)))) {
       throw const FormatException('Malformed integrity baseline');
     }
     final libraryDigests = <String, String>{};
@@ -387,6 +390,7 @@ class OwnedLabCollector {
           .toSet(),
       androidNativeLibraryDigests: libraryDigests,
       iosBundledImages: (images as List? ?? const []).cast<String>().toSet(),
+      iosTeamIdentifiers: (teams as List? ?? const []).cast<String>().toSet(),
     );
   }
 

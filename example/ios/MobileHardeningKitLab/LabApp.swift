@@ -313,6 +313,8 @@ final class LabModel: ObservableObject {
       map["androidInstallerPackages"], key: "androidInstallerPackages", count: 16, length: 256)
     let images = try boundedStrings(
       map["iosBundledImages"], key: "iosBundledImages", count: 256, length: 1024)
+    let teams = try boundedStrings(
+      map["iosTeamIdentifiers"], key: "iosTeamIdentifiers", count: 8, length: 10)
     let digests: [String: String]
     if let value = map["androidNativeLibraryDigests"] {
       guard let dictionary = value as? [String: String], dictionary.count <= 16,
@@ -324,7 +326,7 @@ final class LabModel: ObservableObject {
     }
     let baseline = IntegrityBaseline(
       androidInstallerPackages: Set(installers), androidNativeLibraryDigests: digests,
-      iosBundledImages: Set(images))
+      iosBundledImages: Set(images), iosTeamIdentifiers: Set(teams))
     return baseline
   }
 

@@ -77,6 +77,14 @@ class _ControlledKit extends MobileHardeningKit {
   }
 }
 
+/// Real `report` channel call with inert event streams.
+class _ReportKit extends _ControlledKit {
+  @override
+  Future<IntegrityReport> report({
+    IntegrityBaseline baseline = const IntegrityBaseline(),
+  }) => MobileHardeningKit().report(baseline: baseline);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('test/bulwark_lab');
@@ -173,6 +181,71 @@ void main() {
       await collector.dispose();
     },
   );
+
+  test('report forwards the team baseline and every check', () async {
+    Object? sentBaseline;
+    const ids = <String>[
+      'android.signer.matches_expected',
+      'android.install_source.matches_expected',
+      'android.native_libraries.match_expected',
+      'ios.bundled_images.match_expected',
+      'android.debuggable',
+      'android.app.virtual_host',
+      'android.app.secondary_profile',
+      'ios.signing_identity.matches_expected',
+    ];
+    messenger.setMockMethodCallHandler(kitChannel, (call) async {
+      sentBaseline = (call.arguments as Map)['baseline'];
+      return <String, Object?>{
+        'schema': 'mhk/integrity-report@1',
+        'observedAt': '2026-01-02T00:00:00.000Z',
+        'signals': <Object?>[],
+        'checks': <Object?>[
+          for (final id in ids)
+            <String, Object?>{
+              'id': id,
+              'outcome': 'unsupported',
+              'reason': 'platform',
+              'evidence': <String, Object?>{},
+            },
+        ],
+      };
+    });
+    final kit = _ReportKit();
+    final collector = OwnedLabCollector(channel: channel, kit: kit);
+    await collector.attach();
+    Future<void> report(Object? teams) => messenger.handlePlatformMessage(
+      channel.name,
+      const StandardMethodCodec().encodeMethodCall(
+        MethodCall(
+          'command',
+          jsonEncode(<String, Object?>{
+            'schema': 'bulwark/lab-command@1',
+            'session_id': 'a' * 32,
+            'artifact_sha256': 'b' * 64,
+            'command': 'report',
+            'baseline': <String, Object?>{'iosTeamIdentifiers': teams},
+          }),
+        ),
+      ),
+      (_) {},
+    );
+
+    await report(<String>['AAAAAAAAAA']);
+    expect((sentBaseline! as Map)['iosTeamIdentifiers'], <String>[
+      'AAAAAAAAAA',
+    ]);
+    final evidence = writes
+        .map((row) => jsonDecode(row) as Map<String, Object?>)
+        .singleWhere((row) => row['schema'] == 'bulwark/lab-evidence@1');
+    expect((evidence['checks']! as List).map((c) => (c as Map)['id']), ids);
+
+    sentBaseline = null;
+    await report('AAAAAAAAAA');
+    expect(sentBaseline, isNull);
+    await collector.dispose();
+    await kit.close();
+  });
 
   test('rejects replacement of the active artifact-bound session', () async {
     final collector = OwnedLabCollector(channel: channel);
