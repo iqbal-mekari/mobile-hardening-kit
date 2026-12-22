@@ -20,7 +20,7 @@ class MobileHardeningKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
   private lateinit var events: EventChannel
   private lateinit var integrityEvents: EventChannel
 
-  /** Runs `snapshot`, which reads `/proc` and queries the package manager, off the platform thread. */
+  /** Runs `snapshot` and `checkLocation`, which do blocking system reads, off the platform thread. */
   private var worker: ExecutorService? = null
   private val mainHandler = Handler(Looper.getMainLooper())
   private var pendingReportResult: MethodChannel.Result? = null
@@ -86,7 +86,8 @@ class MobileHardeningKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
           val raw = if (args.containsKey("baseline")) args["baseline"] else emptyMap<Any, Any>()
           val map = raw as? Map<*, *> ?: throw IllegalArgumentException("invalid_baseline")
           if (map.keys.any {
-              it != "androidInstallerPackages" && it != "androidNativeLibraryDigests" && it != "iosBundledImages"
+              it != "androidInstallerPackages" && it != "androidNativeLibraryDigests" && it != "iosBundledImages" &&
+                it != "iosTeamIdentifiers"
             }) throw IllegalArgumentException("invalid_baseline")
           fun strings(key: String): Set<String> {
             if (!map.containsKey(key)) return emptySet()
@@ -101,6 +102,7 @@ class MobileHardeningKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
             (it.key as? String ?: throw IllegalArgumentException("invalid_baseline")) to
               (it.value as? String ?: throw IllegalArgumentException("invalid_baseline"))
           }
+          strings("iosTeamIdentifiers") // iOS only: shape-checked, then ignored.
           val baseline = IntegrityBaseline(strings("androidInstallerPackages"), digests, strings("iosBundledImages"))
           if (pendingReportResult != null) {
             result.error("report_busy", "An integrity report is already running.", null)
@@ -131,6 +133,7 @@ class MobileHardeningKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
           )
         ).toMap()
       )
+      "checkLocation" -> runOffMainThread(result, "location_failed") { kit.checkLocation().toMap() }
       "checkIntegrityNow" -> {
         kit.checkIntegrityNow()
         result.success(null)
@@ -140,7 +143,11 @@ class MobileHardeningKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
   }
 
   /** Runs [block] on the plugin's worker thread and completes [result] on the main thread. */
-  private fun runOffMainThread(result: MethodChannel.Result, block: () -> Any?) {
+  private fun runOffMainThread(
+    result: MethodChannel.Result,
+    errorCode: String = "snapshot_failed",
+    block: () -> Any?
+  ) {
     val executor = worker
     if (executor == null) {
       result.error("unavailable", "Plugin is detached from the engine.", null)
@@ -152,7 +159,7 @@ class MobileHardeningKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
         mainHandler.post {
           outcome.fold(
             { result.success(it) },
-            { result.error("snapshot_failed", it.message, null) }
+            { result.error(errorCode, it.message, null) }
           )
         }
       }
