@@ -98,8 +98,11 @@ void main() {
     await tester.pumpWidget(const HardeningExampleApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('Snapshot response (raw JSON)'), findsOneWidget);
-    expect(find.text('Event stream (raw JSON)'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey<String>('snapshot-signals-json')),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
     final snapshotJson = tester
         .widget<SelectableText>(
           find.byKey(const ValueKey<String>('snapshot-signals-json')),
@@ -109,6 +112,11 @@ void main() {
     expect(snapshotJson, contains('"artifacts": ['));
     expect(snapshotJson, isNot(contains('"confidence"')));
 
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey<String>('stream-signals-json')),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
     final streamJson = tester
         .widget<SelectableText>(
           find.byKey(const ValueKey<String>('stream-signals-json')),
@@ -779,5 +787,282 @@ void main() {
 
       expect(cancels, 1);
     });
+  });
+  group('runtime integrity report', () {
+    const refreshKey = ValueKey<String>('refresh-report');
+    const signerKey = ValueKey<String>(
+      'report-android.signer.matches_expected',
+    );
+    late Completer<Object?> pending;
+    late int reportCalls;
+    Object? snapshotError;
+
+    Map<String, Object?> report({
+      String signerOutcome = 'not_configured',
+      List<Object?> signals = const <Object?>[],
+    }) => <String, Object?>{
+      'schema': 'mhk/integrity-report@1',
+      'observedAt': '2026-11-06T12:00:00.000Z',
+      'signals': signals,
+      'checks': <Object?>[
+        <String, Object?>{
+          'id': 'android.signer.matches_expected',
+          'outcome': signerOutcome,
+          'reason': 'Signer comparison result',
+          'evidence': <String, Object?>{'source': 'sample'},
+        },
+        <String, Object?>{
+          'id': 'android.install_source.matches_expected',
+          'outcome': 'not_configured',
+          'reason': 'No installer baseline',
+          'evidence': <String, Object?>{},
+        },
+        <String, Object?>{
+          'id': 'android.native_libraries.match_expected',
+          'outcome': 'not_configured',
+          'reason': 'No native library baseline',
+          'evidence': <String, Object?>{},
+        },
+        <String, Object?>{
+          'id': 'ios.bundled_images.match_expected',
+          'outcome': 'unsupported',
+          'reason': 'Not available on Android',
+          'evidence': <String, Object?>{},
+        },
+        <String, Object?>{
+          'id': 'android.debuggable',
+          'outcome': 'unsupported',
+          'reason': 'platform',
+          'evidence': <String, Object?>{},
+        },
+        <String, Object?>{
+          'id': 'android.app.virtual_host',
+          'outcome': 'unsupported',
+          'reason': 'platform',
+          'evidence': <String, Object?>{},
+        },
+        <String, Object?>{
+          'id': 'android.app.secondary_profile',
+          'outcome': 'unsupported',
+          'reason': 'platform',
+          'evidence': <String, Object?>{},
+        },
+        <String, Object?>{
+          'id': 'ios.signing_identity.matches_expected',
+          'outcome': 'unsupported',
+          'reason': 'platform',
+          'evidence': <String, Object?>{},
+        },
+      ],
+    };
+
+    setUp(() {
+      reportCalls = 0;
+      snapshotError = null;
+      messenger.setMockMethodCallHandler(methodChannel, (call) async {
+        if (call.method == 'report') {
+          reportCalls++;
+          return pending.future;
+        }
+        if (call.method == 'snapshot') {
+          if (snapshotError case final error?) throw error;
+          return <Object?>[];
+        }
+        return null;
+      });
+      messenger.setMockStreamHandler(
+        eventChannel,
+        MockStreamHandler.inline(onListen: (arguments, events) {}),
+      );
+    });
+
+    Future<void> pumpApp(WidgetTester tester) async {
+      pending = Completer<Object?>();
+      await tester.pumpWidget(const HardeningExampleApp());
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> refresh(WidgetTester tester) async {
+      await tester.tap(find.byKey(refreshKey));
+      await tester.pump();
+    }
+
+    testWidgets('refresh remains single-flight until completion', (
+      tester,
+    ) async {
+      await pumpApp(tester);
+      expect(reportCalls, 0);
+      final refreshAction = tester
+          .widget<FilledButton>(find.byKey(refreshKey))
+          .onPressed!;
+
+      await refresh(tester);
+      // A retained callback must also refuse overlap, not just a disabled button.
+      refreshAction();
+      await tester.pump();
+
+      expect(reportCalls, 1);
+      expect(
+        tester.widget<FilledButton>(find.byKey(refreshKey)).onPressed,
+        isNull,
+      );
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+      pending.complete(report());
+      await tester.pumpAndSettle();
+
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(
+        tester.widget<FilledButton>(find.byKey(refreshKey)).onPressed,
+        isNotNull,
+      );
+    });
+
+    for (final outcome in <String>[
+      'observed',
+      'not_detected',
+      'not_configured',
+      'unavailable',
+      'unsupported',
+      'error',
+    ]) {
+      testWidgets('preserves $outcome with its reason and evidence', (
+        tester,
+      ) async {
+        await pumpApp(tester);
+        await refresh(tester);
+        pending.complete(report(signerOutcome: outcome));
+        await tester.pumpAndSettle();
+
+        final check = tester.widget<ListTile>(find.byKey(signerKey));
+        expect(
+          (check.subtitle! as Text).data,
+          '$outcome: Signer comparison result\nEvidence: {"source":"sample"}',
+        );
+        expect(find.text('Report unavailable'), findsNothing);
+      });
+    }
+
+    testWidgets('empty observations do not imply a configured baseline', (
+      tester,
+    ) async {
+      await pumpApp(tester);
+      await refresh(tester);
+      pending.complete(report());
+      await tester.pumpAndSettle();
+
+      for (final id in <String>[
+        'android.signer.matches_expected',
+        'android.install_source.matches_expected',
+        'android.native_libraries.match_expected',
+      ]) {
+        final checkFinder = find.byKey(ValueKey<String>('report-$id'));
+        await tester.scrollUntilVisible(
+          checkFinder,
+          150,
+          scrollable: find.byType(Scrollable).first,
+        );
+        final check = tester.widget<ListTile>(checkFinder);
+        expect((check.subtitle! as Text).data, startsWith('not_configured:'));
+      }
+    });
+
+    testWidgets('retains raw report observations alongside check evidence', (
+      tester,
+    ) async {
+      await pumpApp(tester);
+      await refresh(tester);
+      pending.complete(
+        report(
+          signerOutcome: 'observed',
+          signals: <Object?>[
+            <String, Object?>{
+              'type': 'instrumentation',
+              'observedAt': '2026-11-06T12:00:00.000Z',
+              'metadata': <String, Object?>{'tool': 'sample'},
+            },
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      const signalsKey = ValueKey<String>('report-signals-json');
+      await tester.scrollUntilVisible(
+        find.byKey(signalsKey),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      final signals = jsonDecode(
+        tester.widget<SelectableText>(find.byKey(signalsKey)).data!,
+      ) as List<dynamic>;
+      expect(signals, <Object?>[
+        <String, Object?>{
+          'type': 'instrumentation',
+          'observedAt': '2026-11-06T12:00:00.000Z',
+          'metadata': <String, Object?>{'tool': 'sample'},
+        },
+      ]);
+    });
+
+    testWidgets(
+      'failure clears stale results and retry keeps errors separate',
+      (tester) async {
+        snapshotError = PlatformException(
+          code: 'snapshot_failed',
+          message: 'snapshot failure',
+        );
+        await pumpApp(tester);
+        await refresh(tester);
+        pending.complete(report());
+        await tester.pumpAndSettle();
+        expect(find.byKey(signerKey), findsOneWidget);
+
+        pending = Completer<Object?>();
+        await refresh(tester);
+        pending.completeError(
+          PlatformException(code: 'report_failed', message: 'native failure'),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(signerKey), findsNothing);
+        expect(find.textContaining('native failure'), findsOneWidget);
+        expect(find.textContaining('snapshot failure'), findsOneWidget);
+
+        pending = Completer<Object?>();
+        await refresh(tester);
+        expect(find.text('Report unavailable'), findsNothing);
+        expect(find.textContaining('snapshot failure'), findsOneWidget);
+        pending.complete(report());
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(signerKey), findsOneWidget);
+        expect(find.text('Report unavailable'), findsNothing);
+        await tester.scrollUntilVisible(
+          find.textContaining('snapshot failure'),
+          150,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(find.textContaining('snapshot failure'), findsOneWidget);
+      },
+    );
+
+    for (final fails in <bool>[false, true]) {
+      testWidgets('ignores ${fails ? 'failure' : 'success'} after disposal', (
+        tester,
+      ) async {
+        await pumpApp(tester);
+        await refresh(tester);
+        await tester.pumpWidget(const SizedBox.shrink());
+
+        if (fails) {
+          pending.completeError(PlatformException(code: 'report_failed'));
+        } else {
+          pending.complete(report());
+        }
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+      });
+    }
   });
 }

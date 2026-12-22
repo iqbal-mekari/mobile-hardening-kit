@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"dart_version\":\"3.12.2\"}\n{\"hash\":\n")

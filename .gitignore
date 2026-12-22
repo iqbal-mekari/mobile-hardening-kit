@@ -24,10 +24,17 @@ migrate_working_dir/
 # Flutter/Dart/Pub related
 # Libraries should not include pubspec.lock, per https://dart.dev/guides/libraries/private-files#pubspeclock.
 /pubspec.lock
+kit/pubspec.lock
 **/doc/api/
 .dart_tool/
 build/
-
+coverage/
+/bin/
+/toolchains/
+/.bulwark/
+mhk-bulwark/internal/catalog/embedded.json
+mhk-bulwark/internal/toolchain/embedded_pins.json
+mhk-bulwark/internal/webui/dist/
 # Flutter plugin and platform build artifacts
 .flutter-plugins
 .flutter-plugins-dependencies
@@ -40,10 +47,20 @@ build/
 **/Flutter/Generated.xcconfig
 **/ephemeral/
 
-# Test coverage and SwiftPM build output
+**/.gradle/
+**/local.properties
+**/Pods/
+**/.symlinks/
+**/Flutter/ephemeral/
+**/Flutter/Generated.xcconfig
+**/ephemeral/
 coverage/
 .build/
 .swiftpm/
+
+# Native build outputs
+**/build/
+kit/native/android/.gradle/
 
 # FVM Version Cache
 .fvm/

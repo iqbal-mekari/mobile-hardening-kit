@@ -1,2 +1,5 @@
 rootProject.name = 'mobile-hardening-kit-android-example'
-include ':app'
+include ':app', ':ownedLab'
+project(':ownedLab').projectDir = file('ownedLab')
+include ':core'
+project(':core').projectDir = file('../../kit/native/android/core')

@@ -1,8 +1,8 @@
 name: Release
 
 # Tags are bare semantic versions (for example 0.2.0), matching SwiftPM and pub git refs.
-# The tag must equal the version in pubspec.yaml, the podspec, and the Android core default,
-# and CHANGELOG.md must contain a matching "## [X.Y.Z]" heading.
+# The tag must equal the version in kit/pubspec.yaml, the podspec, and the Android core default,
+# and kit/CHANGELOG.md must contain a matching "## [X.Y.Z]" heading.
 # iOS and Flutter consumers use the tagged sources; Android consumers use the AAR published here.
 on:
   push:
@@ -40,9 +40,9 @@ jobs:
           import os, pathlib, re, sys
           tag = os.environ["RELEASE_TAG"]
           checks = {
-              "pubspec.yaml": (r"(?m)^version: (\S+)$", "pubspec.yaml"),
-              "ios/mobile_hardening_kit.podspec": (r"s\.version\s*=\s*'([^']+)'", "podspec"),
-              "native/android/core/build.gradle": (r'findProperty\("libraryVersion"\) \?: "([^"]+)"', "Android core default version"),
+              "kit/pubspec.yaml": (r"(?m)^version: (\S+)$", "pubspec.yaml"),
+              "kit/ios/mobile_hardening_kit.podspec": (r"s\.version\s*=\s*'([^']+)'", "podspec"),
+              "kit/native/android/core/build.gradle": (r'findProperty\("libraryVersion"\) \?: "([^"]+)"', "Android core default version"),
           }
           errors = []
           for path, (pattern, label) in checks.items():
@@ -50,10 +50,10 @@ jobs:
               found = match.group(1) if match else None
               if found != tag:
                   errors.append(f"{label} is {found}, expected {tag}")
-          changelog = pathlib.Path("CHANGELOG.md").read_text()
+          changelog = pathlib.Path("kit/CHANGELOG.md").read_text()
           section = re.search(rf"(?ms)^## \[{re.escape(tag)}\][^\n]*\n(.*?)(?=^## \[|\Z)", changelog)
           if not section or not section.group(1).strip():
-              errors.append(f"CHANGELOG.md has no non-empty '## [{tag}]' section")
+              errors.append(f"kit/CHANGELOG.md has no non-empty '## [{tag}]' section")
           if errors:
               sys.exit("\n".join(errors))
           pathlib.Path(os.environ["RUNNER_TEMP"], "release-notes.md").write_text(section.group(1).strip() + "\n")
@@ -61,29 +61,31 @@ jobs:
 
       - name: Resolve dependencies
         run: |
-          flutter pub get
+          (cd kit && flutter pub get)
           (cd example/flutter && flutter pub get)
       - name: Analyze Dart
+        working-directory: kit
         run: flutter analyze --fatal-infos
       - name: Analyze Flutter example
         working-directory: example/flutter
         run: flutter analyze --fatal-infos
       - name: Test package with coverage
+        working-directory: kit
         run: |
           flutter test --coverage
-          python3 tool/check_lcov.py coverage/lcov.info 95
+          python3 ../tool/check_lcov.py coverage/lcov.info 95
       - name: Test Flutter example
         working-directory: example/flutter
         run: flutter test
       - name: Lint, test, and enforce coverage for the Android core
-        working-directory: native/android
+        working-directory: kit/native/android
         run: ./gradlew :core:lintDebug :core:testDebugUnitTest :core:coverageVerification
       - name: Build the Flutter example release APK
         working-directory: example/flutter
-        run: flutter build apk --release
+        run: flutter build apk --release --flavor standard
 
       - name: Build the AAR and publish it to GitHub Packages
-        working-directory: native/android
+        working-directory: kit/native/android
         env:
           RELEASE_TAG: ${{ github.ref_name }}
           GITHUB_ACTOR: ${{ github.actor }}
@@ -101,7 +103,7 @@ jobs:
              "$src/mobile-hardening-kit-$RELEASE_TAG.module" \
              "$src/mobile-hardening-kit-$RELEASE_TAG-sources.jar" \
              "$RUNNER_TEMP/assets/"
-          cp example/flutter/build/app/outputs/flutter-apk/app-release.apk \
+          cp example/flutter/build/app/outputs/flutter-apk/app-standard-release.apk \
              "$RUNNER_TEMP/assets/mobile-hardening-kit-example-$RELEASE_TAG.apk"
           ls -l "$RUNNER_TEMP/assets"
 

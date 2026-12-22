@@ -35,6 +35,47 @@ jobs:
         working-directory: example/play_integrity_server
         run: go vet ./...
 
+  bulwark:
+    name: Bulwark dashboard and Go CLI
+    # The pinned analysis tools support macOS only.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.4'
+          cache-dependency-path: mhk-bulwark/go.sum
+      - name: Install pinned Flutter ${{ env.FLUTTER_VERSION }}
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Resolve dashboard dependencies
+        working-directory: mhk-bulwark/dashboard
+        run: flutter pub get
+      - name: Check dashboard formatting
+        run: dart format --output=none --set-exit-if-changed mhk-bulwark/dashboard/lib mhk-bulwark/dashboard/test
+      - name: Analyze dashboard
+        working-directory: mhk-bulwark/dashboard
+        run: flutter analyze --fatal-infos
+      - name: Test dashboard widgets
+        working-directory: mhk-bulwark/dashboard
+        run: flutter test
+      - name: Build real dashboard assets for embedding
+        working-directory: mhk-bulwark
+        run: make FLUTTER=flutter dashboard
+      - name: Test Bulwark Go module
+        working-directory: mhk-bulwark
+        run: GOTOOLCHAIN=local go test ./...
+      - name: Race-test Bulwark Go module
+        working-directory: mhk-bulwark
+        run: GOTOOLCHAIN=local go test -race ./...
+      - name: Vet Bulwark Go module
+        working-directory: mhk-bulwark
+        run: GOTOOLCHAIN=local go vet ./...
+      - name: Build Bulwark CLI
+        working-directory: mhk-bulwark
+        run: GOTOOLCHAIN=local go build -o "$RUNNER_TEMP/mhk-bulwark" ./cmd/mhk-bulwark
+
   dart:
     name: Dart (format, analyze, test, coverage)
     runs-on: ubuntu-latest
@@ -42,28 +83,35 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check the fvm pins match FLUTTER_VERSION
         run: |
-          for file in .fvmrc example/flutter/.fvmrc; do
-            grep -q "\"flutter\": \"$FLUTTER_VERSION\"" "$file" || { echo "$file does not pin Flutter $FLUTTER_VERSION"; exit 1; }
-          done
+          python3 - <<'PY'
+          import json, os, pathlib
+          expected = os.environ["FLUTTER_VERSION"]
+          for name in ("kit/.fvmrc", "example/flutter/.fvmrc", "mhk-bulwark/dashboard/.fvmrc"):
+              actual = json.loads(pathlib.Path(name).read_text()).get("flutter")
+              if actual != expected:
+                  raise SystemExit(f"{name} pins Flutter {actual!r}, expected {expected}")
+          PY
       - name: Install Flutter ${{ env.FLUTTER_VERSION }} from the official repository
         run: |
           git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - name: Resolve dependencies
         run: |
-          flutter pub get
+          (cd kit && flutter pub get)
           (cd example/flutter && flutter pub get)
       - name: Check formatting
-        run: dart format --output=none --set-exit-if-changed lib test example/flutter/lib example/flutter/test
+        run: dart format --output=none --set-exit-if-changed kit/lib kit/test example/flutter/lib example/flutter/test
       - name: Analyze package
+        working-directory: kit
         run: flutter analyze --fatal-infos
       - name: Analyze Flutter example
         working-directory: example/flutter
         run: flutter analyze --fatal-infos
       - name: Test package with coverage
+        working-directory: kit
         run: flutter test --coverage
       - name: Enforce package line coverage (95%)
-        run: python3 tool/check_lcov.py coverage/lcov.info 95
+        run: python3 tool/check_lcov.py kit/coverage/lcov.info 95
       - name: Test Flutter example
         working-directory: example/flutter
         run: flutter test
@@ -80,10 +128,10 @@ jobs:
       - name: Validate Gradle wrapper checksums
         uses: gradle/actions/wrapper-validation@v6
       - name: Lint, unit-test, and enforce coverage for the core
-        working-directory: native/android
+        working-directory: kit/native/android
         run: ./gradlew :core:lintDebug :core:testDebugUnitTest :core:coverageVerification
       - name: Package the core
-        working-directory: native/android
+        working-directory: kit/native/android
         run: ./gradlew :core:assembleRelease :core:publishReleasePublicationToMavenLocal
       - name: Build the native Android sample (released AAR from GitHub Release assets)
         working-directory: example/android
@@ -94,9 +142,9 @@ jobs:
         with:
           name: android-native-reports
           path: |
-            native/android/core/build/reports/tests
-            native/android/core/build/reports/jacoco
-            native/android/core/build/reports/lint-results-debug.html
+            kit/native/android/core/build/reports/tests
+            kit/native/android/core/build/reports/jacoco
+            kit/native/android/core/build/reports/lint-results-debug.html
           if-no-files-found: ignore
 
   android-flutter:
@@ -119,7 +167,7 @@ jobs:
         run: flutter pub get
       - name: Build the Flutter example APK
         working-directory: example/flutter
-        run: flutter build apk --debug
+        run: flutter build apk --debug --flavor standard
       - name: Lint, unit-test, and enforce coverage for the plugin module
         working-directory: example/flutter/android
         run: ./gradlew :mobile_hardening_kit:lintDebug :mobile_hardening_kit:testDebugUnitTest :mobile_hardening_kit:coverageVerification
@@ -143,12 +191,12 @@ jobs:
           test -n "$DEVICE" || { echo "no iPhone simulator available"; exit 1; }
           echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
       - name: Lint Swift (swift-format, strict)
-        run: xcrun swift-format lint --strict --recursive Package.swift ios/Classes ios/Tests example/ios/MobileHardeningKitSample example/flutter/ios/RunnerTests example/flutter/ios/Runner/AppDelegate.swift
+        run: xcrun swift-format lint --strict --recursive Package.swift kit/ios/Classes kit/ios/Tests example/ios/MobileHardeningKitSample example/flutter/ios/RunnerTests example/flutter/ios/Runner/AppDelegate.swift
       - name: Test the Swift package with coverage
         run: xcodebuild test -scheme MobileHardeningKit -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath "$RUNNER_TEMP/spm-dd" -enableCodeCoverage YES -resultBundlePath "$RUNNER_TEMP/spm.xcresult"
       - name: Enforce core line coverage (95%)
         run: |
-          for file in MobileHardeningKit.swift ScreenProtection.swift SecureCaptureContainer.swift IntegrityMonitor.swift ImageLoadObserver.swift; do
+          for file in MobileHardeningKit.swift ScreenProtection.swift SecureCaptureContainer.swift IntegrityMonitor.swift ImageLoadObserver.swift IntegrityReport.swift BundledImageAssessment.swift SigningIdentity.swift LocationCheck.swift; do
             python3 tool/check_xccov.py "$RUNNER_TEMP/spm.xcresult" "$file" 95
           done
       - name: Build the native iOS sample (tagged sources from GitHub via SPM)

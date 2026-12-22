@@ -1,0 +1,25 @@
+{
+  "schema": "mhk-bulwark/flutter-canary-groundtruth@1",
+  "fixture": "OWNED synthetic Flutter AOT evaluation fixture; contains no secrets, personal data, network behavior, or proprietary release material.",
+  "sdk": {
+    "flutter": "3.47.8",
+    "dart": "3.13.7",
+    "profile_caveat": "A backend-reported layout/profile version is not authoritative evidence of the exact Dart SDK patch version; SDK version is known from this build manifest only."
+  },
+  "library": "package:mhk_canary/main.dart",
+  "classes": ["MhkCanaryVault", "MhkPinningConfig", "MhkCanaryApp"],
+  "functions": ["mhkComputeChecksum", "mhkRevealLabel", "mhkMatches"],
+  "fields": ["mhkSeed", "mhkHost", "mhkPins"],
+  "strings": ["MHK_CANARY_ALPHA_7f3e9c", "https://canary.mhk.invalid/api/v1/ping", "MHK_CANARY_LABEL_", "canary.mhk.invalid", "sha256/MHK_CANARY_PIN_b41d"],
+  "expected_obfuscation_loss": {
+    "plain": {"classes": [], "functions": [], "fields": [], "strings": []},
+    "obfuscated": {
+      "classes": ["MhkCanaryVault", "MhkPinningConfig", "MhkCanaryApp"],
+      "functions": ["mhkComputeChecksum", "mhkRevealLabel", "mhkMatches"],
+      "fields": ["mhkSeed", "mhkHost", "mhkPins"],
+      "strings": []
+    },
+    "note": "Expected identifier loss is a fixture expectation, not a guarantee about every backend/version. Score observed exact evidence separately."
+  },
+  "generalization_limit": "Synthetic owned fixture behavior measures backend capability on this sample only; it does not establish recovery quality or security properties for any real release."
+}
