@@ -17,10 +17,16 @@ final class IntegrityReportTests: XCTestCase {
         [
           "android.signer.matches_expected", "android.install_source.matches_expected",
           "android.native_libraries.match_expected", "ios.bundled_images.match_expected",
+          "android.debuggable", "android.app.virtual_host", "android.app.secondary_profile",
+          "ios.signing_identity.matches_expected",
         ])
-      XCTAssertEqual(
-        report.checks.prefix(3).map(\.outcome), [.unsupported, .unsupported, .unsupported])
-      XCTAssertEqual(report.checks.last?.outcome, .observed)
+      for index in [0, 1, 2, 4, 5, 6] {
+        XCTAssertEqual(report.checks[index].outcome, .unsupported)
+        XCTAssertEqual(report.checks[index].reason, "platform")
+      }
+      XCTAssertEqual(report.checks[3].outcome, .observed)
+      XCTAssertEqual(report.checks[7].outcome, .notConfigured)
+      XCTAssertEqual(report.checks[7].reason, "team_baseline_absent")
       XCTAssertEqual(report.signals.map(\.type), expectedTypes)
       XCTAssertEqual(
         (report.dictionary["signals"] as? [[String: Any]])?.compactMap { $0["type"] as? String },
@@ -36,7 +42,7 @@ final class IntegrityReportTests: XCTestCase {
     let kit = MobileHardeningKit(probe: probe, secureContainer: FakeSecureContainer())
     let done = expectation(description: "background report")
     kit.report { result in
-      XCTAssertEqual(try? result.get().checks.last?.outcome, .unavailable)
+      XCTAssertEqual(try? result.get().checks[3].outcome, .unavailable)
       done.fulfill()
     }
     wait(for: [done], timeout: 2)
@@ -79,7 +85,7 @@ final class IntegrityReportTests: XCTestCase {
     let completed = expectation(description: "independent report completes")
     kit.report { result in
       if case .success(let report) = result {
-        XCTAssertEqual(report.checks.last?.outcome, .notConfigured)
+        XCTAssertEqual(report.checks[3].outcome, .notConfigured)
       } else {
         XCTFail("Report unexpectedly failed")
       }

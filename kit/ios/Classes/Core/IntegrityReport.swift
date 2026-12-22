@@ -4,15 +4,19 @@ public struct IntegrityBaseline {
   public let androidInstallerPackages: Set<String>
   public let androidNativeLibraryDigests: [String: String]
   public let iosBundledImages: Set<String>
+  /// Apple team identifiers allowed to sign the app (10 characters each, at most 8).
+  public let iosTeamIdentifiers: Set<String>
 
   public init(
     androidInstallerPackages: Set<String> = [],
     androidNativeLibraryDigests: [String: String] = [:],
-    iosBundledImages: Set<String> = []
+    iosBundledImages: Set<String> = [],
+    iosTeamIdentifiers: Set<String> = []
   ) {
     self.androidInstallerPackages = androidInstallerPackages
     self.androidNativeLibraryDigests = androidNativeLibraryDigests
     self.iosBundledImages = iosBundledImages
+    self.iosTeamIdentifiers = iosTeamIdentifiers
   }
 
   func validate() throws {
@@ -28,7 +32,9 @@ public struct IntegrityBaseline {
           && $0.value.range(of: digestPattern, options: .regularExpression) != nil
       }),
       iosBundledImages.count <= 256,
-      iosBundledImages.allSatisfy({ BundledImageAssessment.isValidRelativePath($0) })
+      iosBundledImages.allSatisfy({ BundledImageAssessment.isValidRelativePath($0) }),
+      iosTeamIdentifiers.count <= 8,
+      iosTeamIdentifiers.allSatisfy({ SigningIdentityAssessment.isValidTeamIdentifier($0) })
     else { throw IntegrityReportError.invalidBaseline }
   }
 }

@@ -81,7 +81,9 @@ final class FakeProbe: HardeningProbe {
     self.window = window
   }
 
-  func fileExists(atPath path: String) -> Bool { existingPaths.contains(path) }
+  func fileExists(atPath path: String) -> Bool {
+    existingPaths.contains(path) || files[path] != nil
+  }
   func canOpen(scheme: String) -> Bool { openableSchemes.contains(scheme) }
   func forEachLoadedImage(_ body: (UnsafePointer<CChar>) -> Void) {
     for name in imageNames { name.withCString(body) }
@@ -97,12 +99,30 @@ final class FakeProbe: HardeningProbe {
   func hasCodeSignature() -> Bool { codeSignature }
   var bundleRootPath: String? = "/tmp/App.app"
   var mainExecutablePath: String? = "/tmp/App.app/App"
+  var files: [String: Data] = [:]
+  private(set) var openedPaths: [String] = []
+  func openFile(atPath path: String) -> ByteSource? {
+    openedPaths.append(path)
+    return files[path].map { DataByteSource($0) }
+  }
   var inventoryIncompleteReason: String?
   func loadedImageInventory() -> LoadedImageInventory {
     LoadedImageInventory(paths: imageNames, incompleteReason: inventoryIncompleteReason)
   }
   func keyWindow() -> UIWindow? { window }
   var isApplicationActive: Bool { applicationActive }
+}
+
+final class DataByteSource: ByteSource {
+  private let data: Data
+  private(set) var largestRead = 0
+  init(_ data: Data) { self.data = data }
+  var size: UInt64 { UInt64(data.count) }
+  func read(at offset: UInt64, count: Int) -> Data? {
+    guard ByteSourceLimits.contains(offset: offset, count: count, size: size) else { return nil }
+    largestRead = max(largestRead, count)
+    return data.subdata(in: Int(offset)..<(Int(offset) + count))
+  }
 }
 
 final class FakeSecureContainer: SecureCaptureContainer {
