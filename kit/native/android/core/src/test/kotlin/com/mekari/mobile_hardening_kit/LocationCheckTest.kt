@@ -6,6 +6,7 @@ import android.content.Context
 import android.location.Location
 import android.location.LocationManager
 import android.os.Build
+import android.os.SystemClock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -148,7 +149,8 @@ class LocationCheckTest {
     shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
     val manager = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager
     shadowOf(manager).setProviderEnabled(LocationManager.GPS_PROVIDER, true)
-    shadowOf(manager).simulateLocation(LocationManager.GPS_PROVIDER, fix(LocationManager.GPS_PROVIDER, true))
+    val current = fix(LocationManager.GPS_PROVIDER, true, NOW - SystemClock.elapsedRealtimeNanos())
+    shadowOf(manager).simulateLocation(LocationManager.GPS_PROVIDER, current)
     assertEquals("mock_flag_set", kit.checkLocation().reason)
   }
 }
