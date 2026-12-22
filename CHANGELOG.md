@@ -5,6 +5,7 @@ Unreleased workspace-level changes. Package-specific release history remains in 
 ## [Unreleased]
 
 - Workspace overview and Git dependency migration instructions in the root README.
+- Bulwark `detect` reports a protection inventory for Android artifacts (`present`, `configured`, or `unknown`, never "missing" or "verified"), and lab configuration accepts `iosTeamIdentifiers`.
 - Bulwark operator guide covering build/run, explicit host-tool paths, consent and provenance limits, privacy, retention, recovery, and trust boundaries.
 - Catalog evidence guide mapping each catalog capability to its current evidence status and documenting unexercised and unsupported boundaries.
 - Workspace migration guide for Flutter Git dependencies, native integrations, SDK prerequisites, signing distinctions, and partial reconstruction limits.

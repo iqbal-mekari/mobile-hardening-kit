@@ -79,6 +79,7 @@ type protectionFacts struct {
 	shortClasses  int
 	nativeFiles   map[int]string // index into nativeSignatures
 	libapp        string
+	dartKernel    bool // debug builds ship Dart as kernel, not as libapp.so
 	libappSkipped bool
 	dartURIs      map[int]bool // index into dartSignatures
 	dartPins      int
@@ -104,6 +105,9 @@ func (f *protectionFacts) scan(ctx context.Context, packages []*packageFiles) er
 				if base == s.file && f.nativeFiles[i] == "" {
 					f.nativeFiles[i] = p.location(name)
 				}
+			}
+			if strings.HasSuffix("/"+name, "/flutter_assets/kernel_blob.bin") {
+				f.dartKernel = true
 			}
 			if !isPrimaryDEX(name) {
 				continue

@@ -62,7 +62,7 @@ func loadLabConfig(file string) (map[string]string, map[string]lab.Baseline, err
 		baselines = make(map[string]lab.Baseline, len(rawBaselines))
 		for appID, raw := range rawBaselines {
 			var fields map[string]json.RawMessage
-			if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || decodeStrict(raw, &fields) != nil || fields == nil || !hasOnlyKeys(fields, "androidInstallerPackages", "androidNativeLibraryDigests", "iosBundledImages") {
+			if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || decodeStrict(raw, &fields) != nil || fields == nil || !hasOnlyKeys(fields, "androidInstallerPackages", "androidNativeLibraryDigests", "iosBundledImages", "iosTeamIdentifiers") {
 				return nil, nil, errors.New("baseline entry has invalid fields")
 			}
 			var baseline lab.Baseline
@@ -143,7 +143,7 @@ func lowerHexDigest(s string) bool {
 }
 
 func validateLabBaseline(b lab.Baseline) error {
-	if len(b.AndroidInstallerPackages) > 64 || len(b.AndroidNativeLibraryDigests) > 256 || len(b.IOSBundledImages) > 256 {
+	if len(b.AndroidInstallerPackages) > 64 || len(b.AndroidNativeLibraryDigests) > 256 || len(b.IOSBundledImages) > 256 || len(b.IOSTeamIdentifiers) > 8 {
 		return errors.New("lab baseline exceeds supported entry counts")
 	}
 	for _, pkg := range b.AndroidInstallerPackages {
@@ -161,6 +161,11 @@ func validateLabBaseline(b lab.Baseline) error {
 	for _, name := range b.IOSBundledImages {
 		if !validBaselinePath(name, 512) {
 			return errors.New("lab baseline contains an invalid bundled image path")
+		}
+	}
+	for _, team := range b.IOSTeamIdentifiers {
+		if !lab.ValidTeamIdentifier(team) {
+			return errors.New("lab baseline contains an invalid team identifier")
 		}
 	}
 	return nil

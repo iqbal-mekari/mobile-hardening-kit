@@ -221,17 +221,19 @@ func (f *protectionFacts) dartPinning() model.Protection {
 
 func (f *protectionFacts) dartNotFound(what string) string {
 	switch {
+	case f.libapp == "" && f.dartKernel:
+		return "this is a Flutter debug build, whose Dart code (kernel_blob.bin) is not inspected; analyze a release build instead"
 	case f.libapp == "":
 		return "no Dart AOT library (libapp.so) was found, so there is no Dart code to inspect"
 	case f.libappSkipped:
 		return "the Dart AOT library could not be read within the analysis limit"
 	}
-	return what + "; custom Dart code is not decompiled"
+	return what + "; builds that strip or obfuscate Dart symbols drop package names, and custom Dart code is not decompiled"
 }
 
 func (f *protectionFacts) rootChecks() model.Protection {
 	b := f.entry(protectionRoot, "Root checks", "dex",
-		"Presence does not show that a check runs or what the app does with the result. Logging and crash-reporting SDKs can contain the same strings.",
+		"Presence does not show that a check runs or what the app does with the result. Logging and crash-reporting SDKs can contain the same strings, and so can an app that runs su itself.",
 		"MASTG-KNOW-0027")
 	library := b.artifacts()
 	found, loaders := b.knownStrings()
@@ -358,7 +360,10 @@ func (f *protectionFacts) dartObfuscation() model.Protection {
 	b := f.entry(protectionDartObfuscation, "Dart symbol obfuscation", "dart",
 		"The Flutter --obfuscate option leaves no marker that this analysis can rely on. Confirm it from the build configuration.",
 		"MASTG-KNOW-0033")
-	return b.unknown(f.dartNotFound("whether Dart symbols were obfuscated cannot be decided from the artifact"))
+	if f.libapp != "" && !f.libappSkipped {
+		return b.unknown("whether Dart symbols were obfuscated cannot be decided from the artifact")
+	}
+	return b.unknown(f.dartNotFound(""))
 }
 
 func (f *protectionFacts) rasp() model.Protection {

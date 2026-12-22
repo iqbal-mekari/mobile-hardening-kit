@@ -43,6 +43,20 @@ These commands use the existing shared service for the selected workspace; they 
 
 Tool handling is explicitly reviewed: `tools plan NAME` and `tools list` inspect capabilities; `tools install NAME` requires an interactive owner terminal and exact typed approval of the displayed version, source, hash, license, destination, prerequisites, and dependencies. It does not silently install. Cleanup is `cleanup preview` then, only after review, `cleanup apply`; restoration is the operator-only `POST /api/v1/operator/restorations/recover` endpoint (not a CLI or dashboard recovery workflow).
 
+## Protection inventory
+
+For Android artifacts, the `detect` report has a `protections` list: which protections the APK or app bundle appears to ship. It covers certificate pinning (network security config, OkHttp, Dart), root and instrumentation checks, the hardening kit, Play Integrity, screen-capture protection, Keystore, encrypted storage, code shrinking, Dart obfuscation, and a few RASP SDKs or packers. iOS artifacts have no inventory.
+
+| State | Meaning |
+|---|---|
+| `configured` | The artifact holds app code or configuration that sets the protection up, such as an unexpired pin-set or a Play Integrity token request. |
+| `present` | A library, string, or class is in the artifact, but its use was not shown. OkHttp, for example, always ships its pinning class. |
+| `unknown` | Nothing recognizable was found, or it could not be read. This does **not** mean the protection is absent. |
+
+No state means the protection works. Entries do not affect the report outcome, policy, or baselines, and SARIF exports them as notes.
+
+Analyze release builds. Flutter debug builds keep Dart code in a form that is not inspected. Release builds that strip or obfuscate Dart symbols drop package names, and R8 renames library classes, so more entries stay `unknown`. `owner: app` means the class is under the first segments of the application ID, which includes shared libraries of the same organization. An app that runs `su` itself can also match the root-check strings.
+
 ## Private lab configuration
 
 `--lab-config` accepts strict JSON schema `bulwark/lab-config@1`; the file must be an absolute path and safely private (mode `0600` in a `0700` owner-only parent directory). Example shape; replace placeholders only with your own authorized, independently established values:
@@ -59,13 +73,14 @@ Tool handling is explicitly reviewed: `tools plan NAME` and `tools list` inspect
       "androidNativeLibraryDigests": {
         "lib/arm64-v8a/libexample.so": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
       },
-      "iosBundledImages": ["Frameworks/Example.framework/Example"]
+      "iosBundledImages": ["Frameworks/Example.framework/Example"],
+      "iosTeamIdentifiers": ["AAAAAAAAAA"]
     }
   }
 }
 ```
 
-Expected signer digests are 64 lowercase hexadecimal characters. Baseline keys are app IDs; fields are camelCase and the three baseline fields are optional. Do not use real customer identifiers, personal data, or private signing keys in examples or shared config. A consumer baseline is derived from a finished analysis job, but it must be reviewed against a separately trusted, known-good final artifact. Do not learn a baseline from the potentially modified artifact being assessed.
+Expected signer digests are 64 lowercase hexadecimal characters. Baseline keys are app IDs; fields are camelCase and the four baseline fields are optional. Do not use real customer identifiers, personal data, or private signing keys in examples or shared config. A consumer baseline is derived from a finished analysis job, but it must be reviewed against a separately trusted, known-good final artifact. Do not learn a baseline from the potentially modified artifact being assessed.
 
 ## Environment and tools
 

@@ -28,6 +28,9 @@ var noncePattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var hashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var teamIdentifierPattern = regexp.MustCompile(`^[A-Z0-9]{10}$`)
 
+// ValidTeamIdentifier reports whether s has the form of an Apple team identifier.
+func ValidTeamIdentifier(s string) bool { return teamIdentifierPattern.MatchString(s) }
+
 type Command struct {
 	Schema                       string         `json:"schema"`
 	SessionID                    string         `json:"session_id"`

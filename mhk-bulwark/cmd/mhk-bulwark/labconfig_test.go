@@ -44,7 +44,7 @@ func writeLabConfig(t *testing.T, dir, content string) string {
 
 func TestLoadLabConfigBindsExplicitOwnerBaselines(t *testing.T) {
 	dir := t.TempDir()
-	file := writeLabConfig(t, dir, `{"schema":"bulwark/lab-config@1","expected_signers":{"com.example_app":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"baselines":{"com.example_app":{"androidInstallerPackages":["com.store.app"],"androidNativeLibraryDigests":{"lib/arm64-v8a/libsample.so":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"iosBundledImages":["Frameworks/Sample.framework/Sample"]}}}`)
+	file := writeLabConfig(t, dir, `{"schema":"bulwark/lab-config@1","expected_signers":{"com.example_app":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"baselines":{"com.example_app":{"androidInstallerPackages":["com.store.app"],"androidNativeLibraryDigests":{"lib/arm64-v8a/libsample.so":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"iosBundledImages":["Frameworks/Sample.framework/Sample"],"iosTeamIdentifiers":["AAAAAAAAAA"]}}}`)
 	signers, baselines, err := loadLabConfig(file)
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestLoadLabConfigBindsExplicitOwnerBaselines(t *testing.T) {
 		t.Fatalf("signer configuration not retained: %#v", signers)
 	}
 	b := baselines["com.example_app"]
-	if len(b.AndroidInstallerPackages) != 1 || b.AndroidNativeLibraryDigests["lib/arm64-v8a/libsample.so"] != strings.Repeat("b", 64) || len(b.IOSBundledImages) != 1 {
+	if len(b.AndroidInstallerPackages) != 1 || b.AndroidNativeLibraryDigests["lib/arm64-v8a/libsample.so"] != strings.Repeat("b", 64) || len(b.IOSBundledImages) != 1 || len(b.IOSTeamIdentifiers) != 1 {
 		t.Fatalf("baseline configuration not retained: %#v", b)
 	}
 
@@ -79,6 +79,7 @@ func TestLoadLabConfigRejectsMalformedAndUnsafePolicy(t *testing.T) {
 		`{"schema":"bulwark/lab-config@1","baselines":{"com.example":{"AndroidInstallerPackages":[]}}}`,
 		`{"schema":"bulwark/lab-config@1","baselines":{"com.example":{"androidNativeLibraryDigests":{"../escape.so":"` + validSigner + `"}}}}`,
 		`{"schema":"bulwark/lab-config@1","baselines":{"com.example":{"iosBundledImages":["/absolute/image"]}}}`,
+		`{"schema":"bulwark/lab-config@1","baselines":{"com.example":{"iosTeamIdentifiers":["lowercase1"]}}}`,
 		`{"schema":"bulwark/lab-config@1","baselines":{"com.example":null}}`,
 	}
 	for i, raw := range cases {

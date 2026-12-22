@@ -316,6 +316,16 @@ func TestDartMarkers(t *testing.T) {
 	expect(t, got[protectionDartPinning], model.ProtectionUnknown, "", "no known pinning package")
 }
 
+func TestDartNegativesNameTheBuildType(t *testing.T) {
+	debug := scanFiles(t, map[string][]byte{"assets/flutter_assets/kernel_blob.bin": []byte("kernel")})
+	release := scanFiles(t, map[string][]byte{"lib/arm64-v8a/libapp.so": []byte("no markers")})
+	native := scanFiles(t, map[string][]byte{})
+	expect(t, debug[protectionDartPinning], model.ProtectionUnknown, "", "Flutter debug build")
+	expect(t, debug[protectionDartObfuscation], model.ProtectionUnknown, "", "Flutter debug build")
+	expect(t, release[protectionDartPinning], model.ProtectionUnknown, "", "obfuscate Dart symbols drop package names")
+	expect(t, native[protectionDartPinning], model.ProtectionUnknown, "", "there is no Dart code")
+}
+
 func pinSetXML(attributes, trailer string) string {
 	return `<domain-config><domain includeSubdomains="true">api.example.com</domain><pin-set` + attributes + `><pin digest="SHA-256">` +
 		strings.TrimPrefix(fixturePin, pinStringMarker) + `</pin></pin-set>` + trailer + `</domain-config>`

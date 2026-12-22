@@ -1,6 +1,6 @@
 # Bulwark catalog and evidence
 
-The canonical catalog is [`catalog.json`](../../catalog/catalog.json) (schema `bulwark/catalog@1`, version `2026.11.1`). Each stable ID records platforms, modes, technique, implementation, prerequisites, limitations, and verification state. `mhk-bulwark catalog` lists entries; `mhk-bulwark catalog <ID>` prints one. `verification: not_exercised` means not exercised. Source/tests are not equivalent to a successful device or release-artifact evaluation.
+The canonical catalog is [`catalog.json`](../../catalog/catalog.json) (schema `bulwark/catalog@1`, version `2026.12.1`). Each stable ID records platforms, modes, technique, implementation, prerequisites, limitations, and verification state. `mhk-bulwark catalog` lists entries; `mhk-bulwark catalog <ID>` prints one. `verification: not_exercised` means not exercised. Source/tests are not equivalent to a successful device or release-artifact evaluation.
 
 ## Capability evidence map
 
@@ -12,6 +12,11 @@ Links identify the relevant source/test or public evidence; status is explicitly
 | `android.install_source.matches_expected` | [Kotlin report tests](../../kit/native/android/core/src/test/kotlin/com/mekari/mobile_hardening_kit/MobileHardeningReportTest.kt); no physical install-source matrix claimed. |
 | `android.native_libraries.match_expected` | [Installed-artifact tests](../../kit/native/android/core/src/test/kotlin/com/mekari/mobile_hardening_kit/InstalledArtifactAccessTest.kt); no broad physical inventory claim. |
 | `ios.bundled_images.match_expected` | [iOS bundled-image tests](../../kit/ios/Tests/MobileHardeningKitTests/BundledImageAssessmentTests.swift) and [public simulator evidence](../architecture/runtime-integrity-report.md): native simulation-control versus benign extra-framework comparison, two versus three images/one extra. Not Frida attribution or physical-iOS acceptance. |
+| `android.app.virtual_host`, `android.app.secondary_profile` | [Kotlin tests](../../kit/native/android/core/src/test/kotlin/com/mekari/mobile_hardening_kit/) and a clean negative on one Android 12 device; no cloning host, work profile, or secondary user was exercised. |
+| `ios.signing_identity.matches_expected` | [Swift tests](../../kit/ios/Tests/MobileHardeningKitTests/); no physical device, TestFlight, App Store, or re-signed build was exercised. |
+| `android.location.mock` | Kotlin tests and a physical positive, negative, and stale-fix result on one Android 12 device. |
+| `ios.location.simulated` | Swift tests only. |
+| `android.protection.*` (13 entries) | [Protection inventory tests](../../mhk-bulwark/internal/analysis/protections_test.go) with synthetic artifacts, plus a local library-level trial on eight installed development apps, one of them a release build. No production store build, packed app, or app with real pinning from a product was exercised, and the consent-gated `detect` command was not run end to end. |
 | `android.root.manager_presence` | [Kotlin report tests](../../kit/native/android/core/src/test/kotlin/com/mekari/mobile_hardening_kit/MobileHardeningReportTest.kt); [physical positive](../architecture/runtime-integrity-report.md) is POCO/API 32/Magisk only. No stock-negative, API 24/latest, KernelSU, or APatch coverage. |
 | `android.debugger.attached` | [Kotlin report tests](../../kit/native/android/core/src/test/kotlin/com/mekari/mobile_hardening_kit/MobileHardeningReportTest.kt); [physical JDB positive](../architecture/runtime-integrity-report.md) only. Point-in-time observation is not an absence guarantee. Simulation also reports `lab.debugger.post_detach_clearance` as `unavailable`, `not_detected`, or `observed`, with evidence source and timestamp; this is a report, not an enforcement guarantee. |
 | `ios.debugger.attached` | [Swift report tests](../../kit/ios/Tests/MobileHardeningKitTests/IntegrityReportTests.swift); no physical iOS exercise claimed. |
