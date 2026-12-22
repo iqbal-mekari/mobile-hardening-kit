@@ -1,0 +1,161 @@
+// Package axmltest encodes compiled Android XML and resource tables for tests.
+package axmltest
+
+import (
+	"encoding/binary"
+	"slices"
+
+	"github.com/iqbal-mekari/mobile-hardening-kit/mhk-bulwark/internal/axml"
+)
+
+var le = binary.LittleEndian
+
+const none = 0xffffffff
+
+func chunk(kind, header uint16, body []byte) []byte {
+	b := le.AppendUint16(nil, kind)
+	b = le.AppendUint16(b, header)
+	b = le.AppendUint32(b, uint32(8+len(body)))
+	return append(b, body...)
+}
+
+type pool struct{ values []string }
+
+func (p *pool) add(s string) uint32 {
+	if i := slices.Index(p.values, s); i >= 0 {
+		return uint32(i)
+	}
+	p.values = append(p.values, s)
+	return uint32(len(p.values) - 1)
+}
+
+func (p *pool) encode(utf8 bool) []byte {
+	var offsets, data []byte
+	for _, s := range p.values {
+		offsets = le.AppendUint32(offsets, uint32(len(data)))
+		if utf8 {
+			for range 2 {
+				if len(s) > 0x7f {
+					data = append(data, byte(len(s)>>8)|0x80)
+				}
+				data = append(data, byte(len(s)))
+			}
+			data = append(append(data, s...), 0)
+			continue
+		}
+		data = le.AppendUint16(data, uint16(len(s)))
+		for _, r := range []byte(s) {
+			data = le.AppendUint16(data, uint16(r))
+		}
+		data = le.AppendUint16(data, 0)
+	}
+	flags := uint32(0)
+	if utf8 {
+		flags = 0x100
+	}
+	var b []byte
+	for _, v := range []uint32{uint32(len(p.values)), 0, flags, uint32(28 + len(offsets)), 0} {
+		b = le.AppendUint32(b, v)
+	}
+	return chunk(0x0001, 28, append(append(b, offsets...), data...))
+}
+
+// XML compiles a tree. ASCII strings only; attribute values "true" and "false"
+// are stored as typed booleans.
+func XML(root *axml.Node, utf8 bool) []byte {
+	var p pool
+	var body []byte
+	var visit func(*axml.Node)
+	visit = func(n *axml.Node) {
+		start := le.AppendUint32(nil, 1)
+		start = le.AppendUint32(start, none)
+		start = le.AppendUint32(start, none)
+		start = le.AppendUint32(start, p.add(n.Name))
+		for _, v := range []uint16{20, 20, uint16(len(n.Attrs)), 0, 0, 0} {
+			start = le.AppendUint16(start, v)
+		}
+		for key, value := range n.Attrs {
+			raw, kind, bits := uint32(none), uint32(0x12), uint32(0)
+			switch value {
+			case "true":
+				bits = none
+			case "false":
+			default:
+				raw, kind = p.add(value), 0x03
+				bits = raw
+			}
+			for _, v := range []uint32{none, p.add(key), raw, 8 | kind<<24, bits} {
+				start = le.AppendUint32(start, v)
+			}
+		}
+		body = append(body, chunk(0x0102, 16, append(le.AppendUint32(nil, 1), start[4:]...))...)
+		if n.Text != "" {
+			var text []byte
+			for _, v := range []uint32{1, none, p.add(n.Text), 8, 0} {
+				text = le.AppendUint32(text, v)
+			}
+			body = append(body, chunk(0x0104, 16, text)...)
+		}
+		for _, c := range n.Children {
+			visit(c)
+		}
+		var end []byte
+		for _, v := range []uint32{1, none, none, p.add(n.Name)} {
+			end = le.AppendUint32(end, v)
+		}
+		body = append(body, chunk(0x0103, 16, end)...)
+	}
+	visit(root)
+	return chunk(0x0003, 8, append(p.encode(utf8), body...))
+}
+
+// Entry layouts that Table can write.
+const (
+	Dense = iota
+	Offset16
+	Sparse
+	Compact
+)
+
+// Table builds a resources.arsc that maps id to each path in its own
+// configuration.
+func Table(id uint32, layout int, paths ...string) []byte {
+	var p pool
+	var types []byte
+	entry := uint16(id)
+	for _, path := range paths {
+		value := p.add(path)
+		var offsets, data []byte
+		flags, count := byte(0), uint32(entry)+1
+		switch layout {
+		case Sparse:
+			flags, count = 0x01, 1
+			offsets = le.AppendUint16(le.AppendUint16(nil, entry), 0)
+		case Offset16:
+			flags = 0x02
+			for range entry {
+				offsets = le.AppendUint16(offsets, 0xffff)
+			}
+			offsets = le.AppendUint16(offsets, 0)
+		default:
+			for range entry {
+				offsets = le.AppendUint32(offsets, none)
+			}
+			offsets = le.AppendUint32(offsets, 0)
+		}
+		if layout == Compact {
+			data = le.AppendUint16(le.AppendUint16(nil, 0), 0x0008|0x03<<8)
+			data = le.AppendUint32(data, value)
+		} else {
+			data = le.AppendUint32(le.AppendUint16(le.AppendUint16(nil, 8), 0), 0)
+			data = le.AppendUint32(append(data, 8, 0, 0, 0x03), value)
+		}
+		body := []byte{byte(id >> 16), flags, 0, 0}
+		body = le.AppendUint32(body, count)
+		body = le.AppendUint32(body, uint32(20+len(offsets)))
+		types = append(types, chunk(0x0201, 20, append(append(body, offsets...), data...))...)
+	}
+	pkg := append(le.AppendUint32(nil, id>>24), make([]byte, 276)...)
+	table := append(le.AppendUint32(nil, 1), p.encode(true)...)
+	return chunk(0x0002, 12, append(table, chunk(0x0200, 288, append(pkg, types...))...))
+}
