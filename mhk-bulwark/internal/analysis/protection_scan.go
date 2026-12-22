@@ -297,12 +297,13 @@ func (f *protectionFacts) recordClass(descriptor, location string) {
 	if classOwner(descriptor, "") == ownerThirdParty {
 		return
 	}
-	name := strings.TrimSuffix(descriptor[strings.LastIndexAny(descriptor, "/L")+1:], ";")
-	if name, _, _ = strings.Cut(name, "$"); name == "" {
+	name := strings.TrimSuffix(strings.TrimPrefix(descriptor, "L"), ";")
+	name, _, _ = strings.Cut(name[strings.LastIndexByte(name, '/')+1:], "$")
+	if name == "" || name == "R" { // R classes are generated under that name
 		return
 	}
 	f.namedClasses++
-	if utf8.RuneCountInString(name) <= 2 {
+	if utf8.RuneCountInString(name) <= maxShortName {
 		f.shortClasses++
 	}
 }

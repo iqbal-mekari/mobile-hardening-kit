@@ -91,6 +91,10 @@ class LocationCheckTest {
     assertEquals("no_recent_location", onlyStale.reason)
     assertEquals(mapOf("staleCount" to 1), onlyStale.evidence)
 
+    val future = assess(FakeLocationEvidence(fixes = mapOf("passive" to { fix("passive", true, -1) })))
+    assertEquals("no_recent_location", future.reason)
+    assertEquals(mapOf("staleCount" to 1), future.evidence)
+
     val withRecent = assess(FakeLocationEvidence(fixes = mapOf(
       "passive" to staleMock, "network" to { fix("network", false, FIVE_MINUTES) }
     )))

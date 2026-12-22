@@ -179,13 +179,14 @@ func classOwner(descriptor, appPrefix string) string {
 
 // appClassPrefix derives the package that app code is assumed to live under:
 // the first two segments of the application ID, or three when the second is a
-// generic registry label such as in co.id.example.
+// generic registry label such as in co.id.example, or a shared code host.
 func appClassPrefix(appID string) string {
 	parts := strings.Split(appID, ".")
 	n := 2
 	if len(parts) > 1 {
 		switch parts[1] {
-		case "ac", "co", "com", "edu", "go", "gov", "id", "io", "my", "net", "or", "org", "web":
+		case "ac", "co", "com", "edu", "go", "gov", "id", "io", "my", "net", "or", "org", "web",
+			"github", "gitlab", "bitbucket", "sourceforge", "googlecode":
 			n = 3
 		}
 	}

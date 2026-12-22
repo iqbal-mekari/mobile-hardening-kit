@@ -287,17 +287,17 @@ final class SigningIdentityTests: XCTestCase {
       assess(signed(nil), profile: profile(teams: [other], getTaskAllow: nil)), .unavailable,
       "team_not_present")
     assertCheck(
-      assess(signed(expected), profile: profile(teams: nil, getTaskAllow: nil)), .notDetected,
-      "team_matches_baseline")
+      assess(signed(expected), profile: profile(teams: nil, getTaskAllow: nil)), .unavailable,
+      "profile_unreadable")
   }
 
-  func testUnreadableOrOversizedProfileIsPresentButIgnored() {
+  func testUnreadableOrOversizedProfileIsUnavailable() {
     for data in [
       Data(), Data("<?xml".utf8), Data("<?xml nonsense </plist>".utf8),
       Data(count: ByteSourceLimits.maxRead + 1),
     ] {
       let check = assess(signed(expected), profile: data)
-      assertCheck(check, .notDetected, "team_matches_baseline")
+      assertCheck(check, .unavailable, "profile_unreadable")
       XCTAssertEqual(check.evidence["profilePresent"] as? Bool, true)
       XCTAssertNil(check.evidence["profileGetTaskAllow"])
     }

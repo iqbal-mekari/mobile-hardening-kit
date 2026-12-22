@@ -41,14 +41,18 @@ func TestParsePlainXML(t *testing.T) {
 func TestFilePathsReadsEveryEntryLayout(t *testing.T) {
 	for _, layout := range []int{axmltest.Dense, axmltest.Offset16, axmltest.Sparse, axmltest.Compact} {
 		table := axmltest.Table(0x7f150003, layout, "res/a.xml", "res/b.xml", "res/a.xml")
-		got, err := axml.FilePaths(table, 0x7f150003)
-		if err != nil || !reflect.DeepEqual(got, []string{"res/a.xml", "res/b.xml"}) {
+		got, unresolved, err := axml.FilePaths(table, 0x7f150003)
+		if err != nil || unresolved || !reflect.DeepEqual(got, []string{"res/a.xml", "res/b.xml"}) {
 			t.Fatalf("layout %d: paths = %q, %v", layout, got, err)
 		}
 		for _, other := range []uint32{0x7f150002, 0x7f150004, 0x7f140003, 0x01150003} {
-			if got, err := axml.FilePaths(table, other); err != nil || len(got) != 0 {
+			if got, unresolved, err := axml.FilePaths(table, other); err != nil || unresolved || len(got) != 0 {
 				t.Fatalf("layout %d: %#x resolved to %q, %v", layout, other, got, err)
 			}
+		}
+		got, unresolved, err = axml.FilePaths(axmltest.Table(0x7f150003, layout, "res/a.xml", "@"), 0x7f150003)
+		if err != nil || !unresolved || !reflect.DeepEqual(got, []string{"res/a.xml"}) {
+			t.Fatalf("layout %d: reference gave %q, %v, %v", layout, got, unresolved, err)
 		}
 	}
 }
@@ -61,7 +65,7 @@ func TestTruncatedInputIsRejected(t *testing.T) {
 		}
 	}
 	for n := range table {
-		if _, err := axml.FilePaths(table[:n], 0x7f150003); err == nil {
+		if _, _, err := axml.FilePaths(table[:n], 0x7f150003); err == nil {
 			t.Fatalf("accepted table truncated to %d bytes", n)
 		}
 	}
@@ -89,6 +93,6 @@ func FuzzFilePaths(f *testing.F) {
 		if len(data) > 64<<10 {
 			t.Skip()
 		}
-		_, _ = axml.FilePaths(data, id)
+		_, _, _ = axml.FilePaths(data, id)
 	})
 }

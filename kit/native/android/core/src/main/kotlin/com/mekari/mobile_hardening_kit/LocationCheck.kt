@@ -42,7 +42,8 @@ internal class AndroidLocationEvidence(private val context: Context) : LocationE
 internal class LocationCheck(private val evidence: LocationEvidence) {
   /**
    * Assesses the recent last known fix of every provider. Android keeps the last fix after a mock provider is
-   * removed, so fixes older than [MAX_AGE_NANOS] do not decide the outcome; they are only counted.
+   * removed, so fixes older than [MAX_AGE_NANOS], or stamped in the future, do not decide the outcome; they are only
+   * counted.
    */
   fun assessLastKnown(): IntegrityCheck = try {
     if (!evidence.permissionGranted()) {
@@ -50,7 +51,7 @@ internal class LocationCheck(private val evidence: LocationEvidence) {
     } else {
       val fixes = evidence.providers().mapNotNull(::fix)
       val now = evidence.elapsedRealtimeNanos()
-      val (recent, stale) = fixes.partition { now - it.elapsedRealtimeNanos <= MAX_AGE_NANOS }
+      val (recent, stale) = fixes.partition { now - it.elapsedRealtimeNanos in 0..MAX_AGE_NANOS }
       when {
         fixes.isEmpty() -> IntegrityCheck(ID, IntegrityCheckOutcome.UNAVAILABLE, "no_last_known_location")
         recent.isEmpty() -> IntegrityCheck(

@@ -9,10 +9,12 @@ import (
 )
 
 // An app is treated as renamed when at least this share of its classes has a
-// one or two character name. The threshold is a heuristic.
+// name of at most three characters; R8 needs the third in large apps. The
+// threshold is a heuristic.
 const (
 	minNamedClasses  = 50
 	shortNamePercent = 25
+	maxShortName     = 3
 )
 
 const maxProtectionEvidence = 16
@@ -223,6 +225,8 @@ func (f *protectionFacts) dartNotFound(what string) string {
 	switch {
 	case f.libapp == "" && f.dartKernel:
 		return "this is a Flutter debug build, whose Dart code (kernel_blob.bin) is not inspected; analyze a release build instead"
+	case f.libapp == "" && f.unreadable > 0:
+		return "no Dart AOT library (libapp.so) was found, but a split that could not be opened may hold it"
 	case f.libapp == "":
 		return "no Dart AOT library (libapp.so) was found, so there is no Dart code to inspect"
 	case f.libappSkipped:
@@ -340,7 +344,7 @@ func (f *protectionFacts) codeShrinking() model.Protection {
 	share := 0
 	if f.namedClasses > 0 {
 		share = f.shortClasses * 100 / f.namedClasses
-		b.evidence("class_name_ratio", "dex", fmt.Sprintf("%d of %d classes outside known libraries (%d%%) have a one or two character name", f.shortClasses, f.namedClasses, share), "")
+		b.evidence("class_name_ratio", "dex", fmt.Sprintf("%d of %d classes outside known libraries (%d%%) have a name of one to three characters", f.shortClasses, f.namedClasses, share), "")
 	}
 	renamed := f.namedClasses >= minNamedClasses && share >= shortNamePercent
 	switch {

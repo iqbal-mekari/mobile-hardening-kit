@@ -118,13 +118,16 @@ const (
 )
 
 // Table builds a resources.arsc that maps id to each path in its own
-// configuration.
+// configuration. The path "@" stands for a reference to another resource.
 func Table(id uint32, layout int, paths ...string) []byte {
 	var p pool
 	var types []byte
 	entry := uint16(id)
 	for _, path := range paths {
-		value := p.add(path)
+		value, kind := p.add(path), byte(0x03)
+		if path == "@" {
+			value, kind = id+1, 0x01
+		}
 		var offsets, data []byte
 		flags, count := byte(0), uint32(entry)+1
 		switch layout {
@@ -144,11 +147,11 @@ func Table(id uint32, layout int, paths ...string) []byte {
 			offsets = le.AppendUint32(offsets, 0)
 		}
 		if layout == Compact {
-			data = le.AppendUint16(le.AppendUint16(nil, 0), 0x0008|0x03<<8)
+			data = le.AppendUint16(le.AppendUint16(nil, 0), 0x0008|uint16(kind)<<8)
 			data = le.AppendUint32(data, value)
 		} else {
 			data = le.AppendUint32(le.AppendUint16(le.AppendUint16(nil, 8), 0), 0)
-			data = le.AppendUint32(append(data, 8, 0, 0, 0x03), value)
+			data = le.AppendUint32(append(data, 8, 0, 0, kind), value)
 		}
 		body := []byte{byte(id >> 16), flags, 0, 0}
 		body = le.AppendUint32(body, count)

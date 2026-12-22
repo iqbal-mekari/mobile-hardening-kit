@@ -280,6 +280,9 @@ struct SigningIdentityAssessment {
       check = result(.unavailable, "team_not_present", evidence)
     } else if !(profile?.teams.isSubset(of: baseline) ?? true) {
       check = result(.observed, "profile_team_outside_baseline", evidence)
+    } else if profilePresent, profile?.teams.isEmpty ?? true {
+      // A re-signer controls this file, so a damaged profile must not read as a match.
+      check = result(.unavailable, "profile_unreadable", evidence)
     } else {
       check = result(.notDetected, "team_matches_baseline", evidence)
     }

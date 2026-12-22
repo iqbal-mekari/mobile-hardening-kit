@@ -301,6 +301,29 @@ func TestCodeShrinkingReportsMarkerAndRatio(t *testing.T) {
 	expect(t, p, model.ProtectionPresent, ownerUnknown, "few class names are shortened")
 }
 
+func TestClassNameRatioIgnoresLongAndGeneratedNames(t *testing.T) {
+	var long, generated, renamed []dextest.Class
+	for i := range 60 {
+		long = append(long, dextest.Class{Descriptor: fmt.Sprintf("Lcom/example/p%d/EndpointURLs;", i)})
+		generated = append(generated, dextest.Class{Descriptor: fmt.Sprintf("Lcom/example/p%d/R$id;", i)})
+		renamed = append(renamed, dextest.Class{Descriptor: fmt.Sprintf("La/b%c%d;", 'a'+i%26, i%10)})
+	}
+	expect(t, scanClasses(t, long...)[protectionR8], model.ProtectionUnknown, "", "too few")
+	expect(t, scanClasses(t, append(generated, long...)...)[protectionR8], model.ProtectionUnknown, "", "too few")
+	expect(t, scanClasses(t, renamed...)[protectionR8], model.ProtectionPresent, ownerUnknown, "many class names are shortened")
+}
+
+func TestAppPackageStopsAtTheOwner(t *testing.T) {
+	for id, want := range map[string]string{
+		"com.example.app": "Lcom/example/", "co.id.example.app": "Lco/id/example/",
+		"io.github.alice.notes": "Lio/github/alice/", "io.github": "", "single": "",
+	} {
+		if got := appClassPrefix(id); got != want {
+			t.Errorf("appClassPrefix(%q) = %q, want %q", id, got, want)
+		}
+	}
+}
+
 func TestDartMarkers(t *testing.T) {
 	const lib = "lib/arm64-v8a/libapp.so"
 	got := scanFiles(t, map[string][]byte{lib: []byte("\x00package:http_certificate_pinning/x.dart\x00package:mobile_hardening_kit/a.dart\x00")})
@@ -344,7 +367,19 @@ func TestNetworkSecurityConfigPinning(t *testing.T) {
 		{name: "future expiration", body: pinSetXML(` expiration="2027-01-01"`, ""), state: model.ProtectionConfigured, reason: "unexpired"},
 		{name: "expired", body: pinSetXML(` expiration="2026-12-21"`, ""), state: model.ProtectionPresent, reason: "expired"},
 		{name: "invalid expiration", body: pinSetXML(` expiration="21/12/2027"`, ""), state: model.ProtectionPresent, reason: "yyyy-MM-dd"},
-		{name: "one of two expired", body: pinSetXML(` expiration="2026-12-21"`, "") + pinSetXML("", ""), state: model.ProtectionConfigured, reason: "1 other"},
+		{name: "one of two expired", body: strings.Replace(pinSetXML(` expiration="2026-12-21"`, ""), "api.", "old.", 1) + pinSetXML("", ""), state: model.ProtectionConfigured, reason: "1 other"},
+		{name: "single digit expiration fields", body: pinSetXML(` expiration="2027-1-1"`, ""), state: model.ProtectionConfigured, reason: "unexpired"},
+		{name: "impossible expiration", body: pinSetXML(` expiration="2027-02-30"`, ""), state: model.ProtectionPresent, reason: "yyyy-MM-dd"},
+		{name: "duplicate domain", body: `<domain-config><domain> API.example.com </domain></domain-config>` + pinSetXML("", ""), state: model.ProtectionPresent, reason: "a domain is listed more than once"},
+		{name: "two pin-sets", body: pinSetXML("", `<pin-set/>`), state: model.ProtectionPresent, reason: "more than one pin-set"},
+		{name: "two trust-anchors", body: pinSetXML("", `<trust-anchors/><trust-anchors/>`), state: model.ProtectionPresent, reason: "more than one trust-anchors"},
+		{name: "two base-configs", body: `<base-config/><base-config/>` + pinSetXML("", ""), state: model.ProtectionPresent, reason: "more than one base-config"},
+		{name: "nested config without a domain", body: pinSetXML("", `<domain-config/>`), state: model.ProtectionPresent, reason: "names no domain"},
+		{name: "pin-set without a domain", body: `<domain-config><pin-set/></domain-config>`, state: model.ProtectionPresent, reason: "names no domain"},
+		{name: "empty domain", body: pinSetXML("", `<domain/>`), state: model.ProtectionPresent, reason: "domain element is empty"},
+		{name: "pin-set in base-config", body: `<base-config><pin-set/></base-config>`, state: model.ProtectionPresent, reason: "pin-set in base-config"},
+		{name: "domain-config in debug-overrides", body: pinSetXML("", "") + `<debug-overrides><domain-config/></debug-overrides>`, state: model.ProtectionConfigured, reason: "unexpired"},
+		{name: "domain-config in active debug-overrides", body: pinSetXML("", "") + `<debug-overrides><domain-config/></debug-overrides>`, debuggable: true, state: model.ProtectionPresent, reason: "domain-config in debug-overrides"},
 		{name: "overridden", body: pinSetXML("", override), state: model.ProtectionPresent, reason: "overridePins"},
 		{name: "overridden by base config", body: pinSetXML("", "") + `<base-config>` + override + `</base-config>`, state: model.ProtectionPresent, reason: "overridePins"},
 		{name: "own anchors replace base override", body: `<base-config>` + override + `</base-config>` + pinSetXML("", `<trust-anchors><certificates src="system"/></trust-anchors>`), state: model.ProtectionConfigured, reason: "unexpired"},
@@ -395,6 +430,7 @@ func TestCompiledSplitAPKIsResolvedThroughTheResourceTable(t *testing.T) {
 	}
 	got := protectionsOf(t, req)
 	expect(t, got[protectionNSCPinning], model.ProtectionConfigured, ownerApp, "unexpired")
+	expect(t, got[protectionDartPinning], model.ProtectionUnknown, "", "there is no Dart code")
 	expect(t, got[protectionRoot], model.ProtectionPresent, ownerThirdParty, "known root-detection library")
 	if at := got[protectionRoot].Evidence[0].Location; at != "splits/base.apk!/classes.dex" {
 		t.Fatalf("location = %q", at)
@@ -403,7 +439,24 @@ func TestCompiledSplitAPKIsResolvedThroughTheResourceTable(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "splits", "base.apk"), split, 0600); err != nil {
 		t.Fatal(err)
 	}
-	expect(t, protectionsOf(t, req)[protectionNSCPinning], model.ProtectionUnknown, "", "could not be opened")
+	got = protectionsOf(t, req)
+	expect(t, got[protectionNSCPinning], model.ProtectionUnknown, "", "could not be opened")
+	expect(t, got[protectionDartPinning], model.ProtectionUnknown, "", "may hold it")
+}
+
+func TestUnresolvedConfigurationLowersNetworkPinning(t *testing.T) {
+	config := []byte(`<network-security-config>` + pinSetXML("", "") + `</network-security-config>`)
+	manifest := &axml.Node{Name: "manifest", Children: []*axml.Node{{Name: "application", Attrs: map[string]string{"networkSecurityConfig": "@0x7f150001"}}}}
+	for _, tc := range []struct {
+		paths []string
+		state model.ProtectionState
+	}{{[]string{"res/a.xml"}, model.ProtectionConfigured}, {[]string{"res/a.xml", "@"}, model.ProtectionPresent}} {
+		got := scanFiles(t, map[string][]byte{
+			"AndroidManifest.xml": axmltest.XML(manifest, false), "res/a.xml": config,
+			"resources.arsc": axmltest.Table(0x7f150001, axmltest.Dense, tc.paths...),
+		})
+		expect(t, got[protectionNSCPinning], tc.state, ownerApp, "unexpired pin-set")
+	}
 }
 
 func TestCompiledManifestIsReadWhenDecodedEvidenceIsMissing(t *testing.T) {

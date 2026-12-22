@@ -3,6 +3,7 @@ package analysis
 import (
 	"encoding/base64"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,7 +42,7 @@ func inspectNetworkPinning(req Request, inv *Inventory, packages []*packageFiles
 	if base == nil {
 		return unknownPinning("the APK that holds the network security config could not be opened")
 	}
-	paths := networkConfigPaths(base, reference)
+	paths, unresolved := networkConfigPaths(base, reference)
 	if len(paths) == 0 {
 		return unknownPinning("the referenced network security config could not be resolved to a file")
 	}
@@ -68,6 +69,10 @@ func inspectNetworkPinning(req Request, inv *Inventory, packages []*packageFiles
 		if i == 0 || pinningRank(current.state) < pinningRank(result.state) {
 			result = current
 		}
+	}
+	if unresolved && result.state == model.ProtectionConfigured {
+		result.state = model.ProtectionPresent
+		result.reason += ", but another configuration of the same resource could not be followed, so pinning may differ between devices"
 	}
 	return result
 }
@@ -126,31 +131,31 @@ func pinningRank(s model.ProtectionState) int {
 }
 
 // networkConfigPaths resolves a manifest reference, either a compiled resource
-// ID or the @xml/name form that app bundles keep.
-func networkConfigPaths(p *packageFiles, reference string) []string {
+// ID or the @xml/name form that app bundles keep. unresolved reports that some
+// configuration of the resource does not name a file.
+func networkConfigPaths(p *packageFiles, reference string) (paths []string, unresolved bool) {
 	if hexID, ok := strings.CutPrefix(reference, "@0x"); ok {
 		id, err := strconv.ParseUint(hexID, 16, 32)
 		if err != nil {
-			return nil
+			return nil, false
 		}
 		table, err := p.read("resources.arsc", maxResourceTableBytes)
 		if err != nil {
-			return nil
+			return nil, false
 		}
-		paths, err := axml.FilePaths(table, uint32(id))
+		paths, unresolved, err = axml.FilePaths(table, uint32(id))
 		if err != nil || len(paths) > 32 {
-			return nil
+			return nil, false
 		}
-		return paths
+		return paths, unresolved
 	}
 	name := strings.TrimPrefix(reference, "@xml/")
-	var out []string
 	for _, candidate := range p.names {
-		if safeResourceName(name) && networkResourceMatches("/"+candidate, name) && len(out) < 32 {
-			out = append(out, candidate)
+		if safeResourceName(name) && networkResourceMatches("/"+candidate, name) && len(paths) < 32 {
+			paths = append(paths, candidate)
 		}
 	}
-	return out
+	return paths, false
 }
 
 type pinSet struct {
@@ -173,15 +178,12 @@ type pinTotals struct {
 func evaluatePins(root *axml.Node, debuggable bool, now time.Time) networkPinning {
 	var totals pinTotals
 	var baseOverrides, debugOverrides bool
-	outside := 0
 	for _, n := range root.Children {
 		switch n.Name {
 		case "base-config":
 			baseOverrides, _ = overridesPins(n, false)
-			outside += countNodes(n, "pin-set")
 		case "debug-overrides":
 			debugOverrides, _ = overridesPins(n, true)
-			outside += countNodes(n, "pin-set")
 		}
 	}
 	for _, n := range root.Children {
@@ -189,9 +191,15 @@ func evaluatePins(root *axml.Node, debuggable bool, now time.Time) networkPinnin
 			totals.visit(n, nil, baseOverrides, debuggable && debugOverrides, now)
 		}
 	}
+	if totals.invalid == "" {
+		totals.invalid = rejectedConfig(root, debuggable)
+	}
 	declared := totals.effective + totals.expired + totals.overridden + totals.empty
 	evidence := []model.Evidence{{Kind: "network_security_config", Source: "resource", Detail: totals.describe()}}
+	total := countNodes(root, "pin-set")
 	switch {
+	case total == 0:
+		return unknownPinning("the referenced network security config was read and declares no pin-set; pinning in code is reported separately")
 	case totals.invalid != "":
 		return networkPinning{model.ProtectionPresent, "a pin-set is declared, but " + totals.invalid + "; the platform is expected to reject this file", evidence}
 	case totals.effective > 0:
@@ -202,11 +210,93 @@ func evaluatePins(root *axml.Node, debuggable bool, now time.Time) networkPinnin
 		return networkPinning{model.ProtectionConfigured, reason, evidence}
 	case declared > 0:
 		return networkPinning{model.ProtectionPresent, "a pin-set is declared, but every one is expired, empty or bypassed by overridePins, so it is not expected to be enforced", evidence}
-	case outside > 0:
-		evidence[0].Detail = fmt.Sprintf("%d pin-set element(s) outside a domain-config", outside)
-		return networkPinning{model.ProtectionPresent, "a pin-set appears only under base-config or debug-overrides, where it does not pin release traffic", evidence}
 	}
-	return unknownPinning("the referenced network security config was read and declares no pin-set; pinning in code is reported separately")
+	evidence[0].Detail = fmt.Sprintf("%d pin-set element(s) outside an active domain-config", total)
+	return networkPinning{model.ProtectionPresent, "a pin-set appears only where the platform ignores it for release traffic, such as under debug-overrides", evidence}
+}
+
+// rejectedConfig names the first structural rule of the platform's
+// XmlConfigSource that the file breaks. The platform rejects the whole file.
+func rejectedConfig(root *axml.Node, debuggable bool) string {
+	domains := map[string]bool{}
+	seen := map[string]bool{}
+	for _, n := range root.Children {
+		reason := ""
+		switch n.Name {
+		case "base-config", "debug-overrides":
+			if seen[n.Name] {
+				return "the file has more than one " + n.Name
+			}
+			seen[n.Name] = true
+			if n.Name == "base-config" || debuggable { // release builds skip debug-overrides
+				reason = rejectedEntry(n, domains)
+			}
+		case "domain-config":
+			reason = rejectedEntry(n, domains)
+		}
+		if reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
+func rejectedEntry(n *axml.Node, domains map[string]bool) string {
+	isDomainConfig := n.Name == "domain-config"
+	seen := map[string]bool{}
+	for _, c := range n.Children {
+		switch c.Name {
+		case "domain", "pin-set", "domain-config":
+			if !isDomainConfig {
+				return "the file has a " + c.Name + " in " + n.Name
+			}
+		case "trust-anchors":
+		default:
+			continue
+		}
+		if seen[c.Name] && (c.Name == "pin-set" || c.Name == "trust-anchors") {
+			return "one " + n.Name + " has more than one " + c.Name
+		}
+		seen[c.Name] = true
+		switch c.Name {
+		case "domain":
+			name := strings.ToLower(strings.TrimSpace(c.Text))
+			if name == "" || len(c.Children) > 0 {
+				return "a domain element is empty or holds other elements"
+			}
+			if domains[name] {
+				return "a domain is listed more than once"
+			}
+			domains[name] = true
+		case "domain-config":
+			if reason := rejectedEntry(c, domains); reason != "" {
+				return reason
+			}
+		}
+	}
+	if isDomainConfig && !seen["domain"] {
+		return "a domain-config names no domain"
+	}
+	return ""
+}
+
+var expirationPattern = regexp.MustCompile(`^[ \t]*(\d{1,9})-[ \t]*(\d{1,9})-[ \t]*(\d{1,9})`)
+
+// parseExpiration accepts what the platform's strict SimpleDateFormat accepts
+// for yyyy-MM-dd: fields without leading zeros, and text after the date.
+func parseExpiration(value string) (time.Time, bool) {
+	m := expirationPattern.FindStringSubmatch(value)
+	if m == nil {
+		return time.Time{}, false
+	}
+	year, _ := strconv.Atoi(m[1])
+	month, _ := strconv.Atoi(m[2])
+	day, _ := strconv.Atoi(m[3])
+	if year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 {
+		return time.Time{}, false
+	}
+	date := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
+	return date, date.Day() == day
 }
 
 func (t *pinTotals) describe() string {
@@ -270,12 +360,12 @@ func (t *pinTotals) visit(n *axml.Node, inherited *pinSet, inheritedOverride, de
 func (t *pinTotals) parsePinSet(n *axml.Node, now time.Time) *pinSet {
 	set := &pinSet{}
 	if value, ok := n.Attrs["expiration"]; ok {
-		date, err := time.Parse(time.DateOnly, value)
-		if err != nil {
+		date, valid := parseExpiration(value)
+		if !valid {
 			t.invalid = "its expiration date is not a valid yyyy-MM-dd date"
 			return set
 		}
-		set.expires, set.expired = value, now.After(date)
+		set.expires, set.expired = date.Format(time.DateOnly), now.After(date)
 	}
 	for _, c := range n.Children {
 		if c.Name != "pin" {
