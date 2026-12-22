@@ -42,37 +42,43 @@ func inspectNetworkPinning(req Request, inv *Inventory, packages []*packageFiles
 	if base == nil {
 		return unknownPinning("the APK that holds the network security config could not be opened")
 	}
-	paths, unresolved := networkConfigPaths(base, reference)
-	if len(paths) == 0 {
-		return unknownPinning("the referenced network security config could not be resolved to a file")
-	}
 	now := req.Now
 	if now.IsZero() {
 		now = time.Now()
 	}
-	// Alternative configurations can carry different files. The weakest one is
-	// reported, because which one a device picks is not known here.
+	// Alternative configurations and configuration splits can carry different
+	// files. The weakest one is reported, because which one a device picks is
+	// not known here.
 	var result networkPinning
-	for i, name := range paths {
-		data, err := base.read(name, maxNetworkConfigBytes)
-		if err != nil {
-			return unknownPinning("the referenced network security config could not be read")
+	judged := false
+	unresolved := len(packages) < max(1, len(req.Inspection.SelectedAPKs))
+	for _, p := range packages {
+		paths, incomplete := networkConfigPaths(p, reference)
+		unresolved = unresolved || incomplete
+		if p == base && len(paths) == 0 {
+			return unknownPinning("the referenced network security config could not be resolved to a file")
 		}
-		root, err := axml.Parse(data)
-		if err != nil || root.Name != "network-security-config" {
-			return unknownPinning("the referenced network security config could not be decoded")
-		}
-		current := evaluatePins(root, debuggable, now)
-		for j := range current.evidence {
-			current.evidence[j].Location = base.location(name)
-		}
-		if i == 0 || pinningRank(current.state) < pinningRank(result.state) {
-			result = current
+		for _, name := range paths {
+			data, err := p.read(name, maxNetworkConfigBytes)
+			if err != nil {
+				return unknownPinning("the referenced network security config could not be read")
+			}
+			root, err := axml.Parse(data)
+			if err != nil || root.Name != "network-security-config" {
+				return unknownPinning("the referenced network security config could not be decoded")
+			}
+			current := evaluatePins(root, debuggable, now)
+			for j := range current.evidence {
+				current.evidence[j].Location = p.location(name)
+			}
+			if !judged || pinningRank(current.state) < pinningRank(result.state) {
+				result, judged = current, true
+			}
 		}
 	}
 	if unresolved && result.state == model.ProtectionConfigured {
 		result.state = model.ProtectionPresent
-		result.reason += ", but another configuration of the same resource could not be followed, so pinning may differ between devices"
+		result.reason += ", but another configuration of the same resource could not be read, so pinning may differ between devices"
 	}
 	return result
 }
@@ -120,7 +126,7 @@ func networkConfigReference(req Request, inv *Inventory, packages []*packageFile
 	}
 	for _, n := range root.Children {
 		if n.Name == "application" {
-			return n.Attrs["networkSecurityConfig"], base, debuggable || n.Attrs["debuggable"] == "true", true
+			return n.AndroidAttrs["networkSecurityConfig"], base, debuggable || n.AndroidAttrs["debuggable"] == "true", true
 		}
 	}
 	return "", base, debuggable, true
@@ -141,11 +147,11 @@ func networkConfigPaths(p *packageFiles, reference string) (paths []string, unre
 		}
 		table, err := p.read("resources.arsc", maxResourceTableBytes)
 		if err != nil {
-			return nil, false
+			return nil, slices.Contains(p.names, "resources.arsc")
 		}
 		paths, unresolved, err = axml.FilePaths(table, uint32(id))
-		if err != nil || len(paths) > 32 {
-			return nil, false
+		if err != nil {
+			return nil, true
 		}
 		return paths, unresolved
 	}

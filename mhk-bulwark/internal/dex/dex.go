@@ -66,7 +66,7 @@ func Parse(data []byte) (*File, error) {
 		return nil, fmt.Errorf("%w: truncated file", ErrMalformed)
 	}
 	data = data[:size]
-	f := &File{data: data, work: 32*int64(len(data)) + 1<<20}
+	f := &File{data: data, work: 8*int64(len(data)) + 1<<20}
 	types := table{off: u32(68), count: u32(64)}
 	f.strings = table{off: u32(60), count: u32(56)}
 	f.methods = table{off: u32(92), count: u32(88)}

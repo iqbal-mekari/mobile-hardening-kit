@@ -34,16 +34,38 @@ const (
 	maxNodes = 100000
 	maxText  = 16 << 20
 	maxNode  = 64 << 10
+
+	androidNamespace = "http://schemas.android.com/apk/res/android"
 )
 
 var ErrMalformed = errors.New("malformed compiled Android XML")
 
-// Node is one element. Attribute names carry no namespace.
+// Node is one element. Attrs holds the attributes without a namespace and
+// AndroidAttrs those of the Android namespace; any others are dropped. As on
+// the platform, the first of two attributes with the same name counts.
 type Node struct {
-	Name     string
-	Attrs    map[string]string
-	Text     string
-	Children []*Node
+	Name         string
+	Attrs        map[string]string
+	AndroidAttrs map[string]string
+	Text         string
+	Children     []*Node
+}
+
+func (n *Node) setAttr(namespace, name, value string) {
+	attrs := &n.Attrs
+	switch namespace {
+	case "":
+	case androidNamespace:
+		attrs = &n.AndroidAttrs
+	default:
+		return
+	}
+	if *attrs == nil {
+		*attrs = map[string]string{}
+	}
+	if _, duplicate := (*attrs)[name]; !duplicate {
+		(*attrs)[name] = value
+	}
 }
 
 type builder struct {
@@ -53,12 +75,11 @@ type builder struct {
 	closed bool
 }
 
-func (b *builder) start(name string, attrs map[string]string) error {
+func (b *builder) start(n *Node) error {
 	b.nodes++
 	if b.closed || len(b.stack) >= maxDepth || b.nodes > maxNodes {
 		return ErrMalformed
 	}
-	n := &Node{Name: name, Attrs: attrs}
 	if b.root == nil {
 		b.root = n
 	} else {
@@ -118,11 +139,11 @@ func parseText(data []byte) (*Node, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			attrs := make(map[string]string, len(t.Attr))
+			n := &Node{Name: t.Name.Local}
 			for _, a := range t.Attr {
-				attrs[a.Name.Local] = a.Value
+				n.setAttr(a.Name.Space, a.Name.Local, a.Value)
 			}
-			err = b.start(t.Name.Local, attrs)
+			err = b.start(n)
 		case xml.EndElement:
 			err = b.end()
 		case xml.CharData:
@@ -245,10 +266,9 @@ func parseBinary(data []byte) (*Node, error) {
 				pool, err = parsePool(c)
 			}
 		case chunkStartElem:
-			var name string
-			var attrs map[string]string
-			if name, attrs, err = parseElement(c, pool); err == nil {
-				err = b.start(name, attrs)
+			var n *Node
+			if n, err = parseElement(c, pool); err == nil {
+				err = b.start(n)
 			}
 		case chunkEndElem:
 			err = b.end()
@@ -269,28 +289,33 @@ func parseBinary(data []byte) (*Node, error) {
 	return b.finish()
 }
 
-func parseElement(c chunk, pool *stringPool) (string, map[string]string, error) {
+func parseElement(c chunk, pool *stringPool) (*Node, error) {
 	body := c.data[c.header:]
 	if len(body) < 20 {
-		return "", nil, ErrMalformed
+		return nil, ErrMalformed
 	}
 	le := binary.LittleEndian
 	name, err := pool.get(le.Uint32(body[4:]))
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	start, size, count := int(le.Uint16(body[8:])), int(le.Uint16(body[10:])), int(le.Uint16(body[12:]))
 	if size < 20 || start+size*count > len(body) {
-		return "", nil, ErrMalformed
+		return nil, ErrMalformed
 	}
-	attrs := make(map[string]string, count)
+	n := &Node{Name: name}
 	for i := range count {
 		a := body[start+i*size:]
 		key, err := pool.get(le.Uint32(a[4:]))
 		if err != nil {
-			return "", nil, err
+			return nil, err
 		}
-		value := ""
+		namespace, value := "", ""
+		if ns := le.Uint32(a); ns != noString {
+			if namespace, err = pool.get(ns); err != nil {
+				return nil, err
+			}
+		}
 		raw, kind, bits := le.Uint32(a[8:]), a[15], le.Uint32(a[16:])
 		switch {
 		case kind == valueString:
@@ -307,9 +332,9 @@ func parseElement(c chunk, pool *stringPool) (string, map[string]string, error) 
 			value = "0x" + strconv.FormatUint(uint64(bits), 16)
 		}
 		if err != nil {
-			return "", nil, err
+			return nil, err
 		}
-		attrs[key] = value
+		n.setAttr(namespace, key, value)
 	}
-	return name, attrs, nil
+	return n, nil
 }

@@ -70,7 +70,7 @@ func TestExportsRedactSecretsAcrossFormats(t *testing.T) {
 	if doc["version"] != "2.1.0" {
 		t.Fatal("invalid SARIF version")
 	}
-	if !strings.Contains(string(m), "[REDACTED]") {
+	if !strings.Contains(string(m), "&#91;REDACTED&#93;") {
 		t.Fatal("redacted evidence missing")
 	}
 }
@@ -105,6 +105,22 @@ func TestSafeFilenameRemovesPathsAndUnsafeCharacters(t *testing.T) {
 	}
 	if SafeFilename("../../..") != "report" {
 		t.Fatal("empty filename has no safe fallback")
+	}
+}
+
+func TestMarkdownKeepsArtifactTextInert(t *testing.T) {
+	r := fixtureReport()
+	r.Protections = []model.Protection{{
+		ID: "android.protection.root_checks", Name: "Root checks", State: model.ProtectionPresent, Reason: "found", Layer: "dex", Limitation: "none",
+		Evidence: []model.Evidence{{Kind: "k", Source: "dex", Detail: "![x](https://evil.example/t.png) `a` *b*\n# heading", Location: "lib/x`![y](https:evil.example)`/a.so"}},
+	}}
+	m, err := Markdown(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "\n- Evidence (k): !&#91;x&#93;(https&#58;//evil.example/t.png) &#96;a&#96; &#42;b&#42; # heading at `lib/x'![y](https:evil.example)'/a.so`\n"
+	if !strings.Contains(string(m), want) {
+		t.Fatalf("markdown = %s", m)
 	}
 }
 

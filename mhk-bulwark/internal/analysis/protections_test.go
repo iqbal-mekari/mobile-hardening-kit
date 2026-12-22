@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -444,9 +445,52 @@ func TestCompiledSplitAPKIsResolvedThroughTheResourceTable(t *testing.T) {
 	expect(t, got[protectionDartPinning], model.ProtectionUnknown, "", "may hold it")
 }
 
+func TestConfigurationSplitCanWeakenNetworkPinning(t *testing.T) {
+	tree := func(body string) []byte {
+		n, err := axml.Parse([]byte(`<network-security-config>` + body + `</network-security-config>`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return axmltest.XML(n, true)
+	}
+	base := fixtureAPK(t, fixtureManifestTree("", true)+"      A: android:networkSecurityConfig(0x01010527)=@0x7f150001\n", map[string][]byte{
+		"lib/arm64-v8a/libbase.so": fixtureELF64(183), "resources.arsc": axmltest.Table(0x7f150001, axmltest.Dense, "res/a.xml"), "res/a.xml": tree(pinSetXML("", "")),
+	})
+	split := fixtureAPK(t, fixtureManifestTree("config.arm64_v8a", false), map[string][]byte{
+		"lib/arm64-v8a/libconfig.so": fixtureELF64(183), "resources.arsc": axmltest.Table(0x7f150001, axmltest.Dense, "res/b.xml"), "res/b.xml": tree(`<base-config/>`),
+	})
+	inspection, root := inspectFixtureAPKS(t, map[string][]byte{"splits/base.apk": base, "splits/config.apk": split})
+	removeSplitInspectionStages(t, root)
+	req := Request{
+		Artifact:   model.Artifact{Identity: model.ArtifactIdentity{ID: "weak-split", SHA256: strings.Repeat("e", 64), AppID: "com.example.fixture", Platform: model.Android}},
+		Inspection: inspection, Root: root, SecretKey: bytes.Repeat([]byte{'k'}, 32), Now: protectionNow,
+	}
+	expect(t, protectionsOf(t, req)[protectionNSCPinning], model.ProtectionUnknown, "", "declares no pin-set")
+	if err := os.WriteFile(filepath.Join(root, "splits", "config.apk"), base, 0600); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, protectionsOf(t, req)[protectionNSCPinning], model.ProtectionPresent, ownerApp, "could not be read")
+}
+
+func TestOnlyLoadedDEXFilesAreScanned(t *testing.T) {
+	for _, tc := range []struct {
+		bundle      bool
+		names, want []string
+	}{
+		{false, []string{"assets/dex/classes.dex", "classes.dex", "classes0.dex", "classes02.dex", "classes10.dex", "classes2.dex", "classes3.dex", "classes5.dex"}, []string{"classes.dex", "classes2.dex", "classes3.dex"}},
+		{false, []string{"classes2.dex"}, nil},
+		{true, []string{"base/assets/dex/classes.dex", "base/dex/classes.dex", "base/dex/classes2.dex", "classes.dex", "feature/dex/classes.dex"}, []string{"base/dex/classes.dex", "base/dex/classes2.dex", "feature/dex/classes.dex"}},
+	} {
+		p := packageFiles{bundle: tc.bundle, names: tc.names}
+		if got := p.primaryDEX(); !slices.Equal(got, tc.want) {
+			t.Errorf("primaryDEX(%v) = %v, want %v", tc.names, got, tc.want)
+		}
+	}
+}
+
 func TestUnresolvedConfigurationLowersNetworkPinning(t *testing.T) {
 	config := []byte(`<network-security-config>` + pinSetXML("", "") + `</network-security-config>`)
-	manifest := &axml.Node{Name: "manifest", Children: []*axml.Node{{Name: "application", Attrs: map[string]string{"networkSecurityConfig": "@0x7f150001"}}}}
+	manifest := &axml.Node{Name: "manifest", Children: []*axml.Node{{Name: "application", AndroidAttrs: map[string]string{"networkSecurityConfig": "@0x7f150001"}}}}
 	for _, tc := range []struct {
 		paths []string
 		state model.ProtectionState
@@ -461,7 +505,7 @@ func TestUnresolvedConfigurationLowersNetworkPinning(t *testing.T) {
 
 func TestCompiledManifestIsReadWhenDecodedEvidenceIsMissing(t *testing.T) {
 	config := `<network-security-config>` + pinSetXML("", "") + `</network-security-config>`
-	manifest := &axml.Node{Name: "manifest", Children: []*axml.Node{{Name: "application", Attrs: map[string]string{"networkSecurityConfig": "@xml/network"}}}}
+	manifest := &axml.Node{Name: "manifest", Children: []*axml.Node{{Name: "application", AndroidAttrs: map[string]string{"networkSecurityConfig": "@xml/network"}}}}
 	got := scanFiles(t, map[string][]byte{"AndroidManifest.xml": axmltest.XML(manifest, false), "res/xml/network.xml": []byte(config)})
 	expect(t, got[protectionNSCPinning], model.ProtectionConfigured, ownerApp, "unexpired")
 	got = scanFiles(t, map[string][]byte{"AndroidManifest.xml": []byte("\x03\x00broken"), "res/xml/network.xml": []byte(config)})

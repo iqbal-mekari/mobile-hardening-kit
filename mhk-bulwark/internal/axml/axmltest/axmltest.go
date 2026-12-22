@@ -71,10 +71,10 @@ func XML(root *axml.Node, utf8 bool) []byte {
 		start = le.AppendUint32(start, none)
 		start = le.AppendUint32(start, none)
 		start = le.AppendUint32(start, p.add(n.Name))
-		for _, v := range []uint16{20, 20, uint16(len(n.Attrs)), 0, 0, 0} {
+		for _, v := range []uint16{20, 20, uint16(len(n.Attrs) + len(n.AndroidAttrs)), 0, 0, 0} {
 			start = le.AppendUint16(start, v)
 		}
-		for key, value := range n.Attrs {
+		attribute := func(ns uint32, key, value string) {
 			raw, kind, bits := uint32(none), uint32(0x12), uint32(0)
 			switch value {
 			case "true":
@@ -84,9 +84,15 @@ func XML(root *axml.Node, utf8 bool) []byte {
 				raw, kind = p.add(value), 0x03
 				bits = raw
 			}
-			for _, v := range []uint32{none, p.add(key), raw, 8 | kind<<24, bits} {
+			for _, v := range []uint32{ns, p.add(key), raw, 8 | kind<<24, bits} {
 				start = le.AppendUint32(start, v)
 			}
+		}
+		for key, value := range n.Attrs {
+			attribute(none, key, value)
+		}
+		for key, value := range n.AndroidAttrs {
+			attribute(p.add("http://schemas.android.com/apk/res/android"), key, value)
 		}
 		body = append(body, chunk(0x0102, 16, append(le.AppendUint32(nil, 1), start[4:]...))...)
 		if n.Text != "" {

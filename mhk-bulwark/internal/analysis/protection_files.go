@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path"
@@ -21,6 +22,7 @@ import (
 // materializes only their libraries and resources.
 type packageFiles struct {
 	container string
+	bundle    bool
 	names     []string
 	open      func(name string) (io.ReadCloser, error)
 	close     func() error
@@ -54,8 +56,9 @@ func (p *packageFiles) read(name string, limit int64) ([]byte, error) {
 func openPackages(ctx context.Context, req Request, root *os.Root) ([]*packageFiles, int, error) {
 	if len(req.Inspection.SelectedAPKs) == 0 {
 		p := &packageFiles{
-			open:  func(name string) (io.ReadCloser, error) { return root.Open(filepath.FromSlash(name)) },
-			close: func() error { return nil },
+			bundle: req.Inspection.Kind == "aab",
+			open:   func(name string) (io.ReadCloser, error) { return root.Open(filepath.FromSlash(name)) },
+			close:  func() error { return nil },
 		}
 		for _, f := range req.Inspection.Files {
 			p.names = append(p.names, strings.ReplaceAll(f.Path, "\\", "/"))
@@ -149,16 +152,27 @@ func (r contextReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
-// isPrimaryDEX matches the DEX files the platform loads: classes*.dex at the
-// APK root, or in a module's dex directory of an app bundle.
-func isPrimaryDEX(name string) bool {
-	dir, base := path.Split(name)
-	number, ok := strings.CutPrefix(base, "classes")
-	number, isDEX := strings.CutSuffix(number, ".dex")
-	if !ok || !isDEX || strings.Trim(number, "0123456789") != "" {
-		return false
+// primaryDEX lists the DEX files the platform loads: classes.dex, classes2.dex
+// and so on without a gap, at the APK root or in the dex directory of each
+// module of an app bundle. Other DEX files are data.
+func (p *packageFiles) primaryDEX() []string {
+	present := make(map[string]bool, len(p.names))
+	for _, name := range p.names {
+		present[name] = true
 	}
-	return dir == "" || strings.Count(dir, "/") == 2 && strings.HasSuffix(dir, "/dex/")
+	var out []string
+	for _, name := range p.names {
+		dir, base := path.Split(name)
+		module := strings.Count(dir, "/") == 2 && strings.HasSuffix(dir, "/dex/")
+		if base != "classes.dex" || p.bundle != module || !p.bundle && dir != "" {
+			continue
+		}
+		for n := 2; present[name]; n++ {
+			out = append(out, name)
+			name = fmt.Sprintf("%sclasses%d.dex", dir, n)
+		}
+	}
+	return out
 }
 
 func boundedText(s string, limit int) string {

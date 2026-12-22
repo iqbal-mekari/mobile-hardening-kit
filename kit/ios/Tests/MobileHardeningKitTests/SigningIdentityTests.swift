@@ -295,6 +295,9 @@ final class SigningIdentityTests: XCTestCase {
     for data in [
       Data(), Data("<?xml".utf8), Data("<?xml nonsense </plist>".utf8),
       Data(count: ByteSourceLimits.maxRead + 1),
+      // A decoy property list with the expected team hides the real one.
+      profile(teams: [expected], getTaskAllow: nil) + profile(teams: [other], getTaskAllow: nil),
+      profile(teams: [expected], getTaskAllow: nil) + Data("<plist></plist>".utf8),
     ] {
       let check = assess(signed(expected), profile: data)
       assertCheck(check, .unavailable, "profile_unreadable")

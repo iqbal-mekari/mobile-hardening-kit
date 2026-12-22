@@ -109,8 +109,10 @@ func (f *protectionFacts) scan(ctx context.Context, packages []*packageFiles) er
 			if strings.HasSuffix("/"+name, "/flutter_assets/kernel_blob.bin") {
 				f.dartKernel = true
 			}
-			if !isPrimaryDEX(name) {
-				continue
+		}
+		for _, name := range p.primaryDEX() {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			f.dexFiles++
 			if f.dexFiles > maxDEXFiles || total >= maxDEXTotal {
@@ -220,6 +222,7 @@ func (f *protectionFacts) scanDEX(ctx context.Context, location string, data []b
 			targets[uint16(i)] = kind
 		}
 	}
+	constants := &registerConstants{epoch: 1}
 	for i := uint32(0); i < d.NumClasses(); i++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -234,12 +237,15 @@ func (f *protectionFacts) scanDEX(ctx context.Context, location string, data []b
 			continue
 		}
 		scanner := codeScanner{
-			facts: f, targets: targets, labels: labels, pins: pins,
+			ctx: ctx, constants: constants, facts: f, targets: targets, labels: labels, pins: pins,
 			owner: classOwner(c.Descriptor, f.appPrefix), at: hit{boundedText(className(c.Descriptor), 200), location},
 			inPinner:    strings.HasPrefix(c.Descriptor, "Lokhttp3/") || strings.HasPrefix(c.Descriptor, "Lcom/squareup/okhttp/"),
 			inIntegrity: strings.HasPrefix(c.Descriptor, "Lcom/google/android/play/core/integrity/"),
 		}
 		if err := d.EachCode(c, scanner.method); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			failures = append(failures, err)
 			if errors.Is(err, dex.ErrBudget) {
 				break
@@ -308,7 +314,25 @@ func (f *protectionFacts) recordClass(descriptor, location string) {
 	}
 }
 
+// registerConstants maps registers to known constants. Clearing it is constant
+// time, because hostile code can force a clear at every instruction.
+type registerConstants struct {
+	values [1 << 16]int32
+	epochs [1 << 16]uint64
+	epoch  uint64
+}
+
+func (r *registerConstants) set(register uint16, value int32) {
+	r.values[register], r.epochs[register] = value, r.epoch
+}
+func (r *registerConstants) forget(register uint16) { r.epochs[register] = 0 }
+func (r *registerConstants) clear()                 { r.epoch++ }
+func (r *registerConstants) get(register uint16) argument {
+	return argument{r.values[register], r.epochs[register] == r.epoch}
+}
+
 type codeScanner struct {
+	ctx         context.Context
 	facts       *protectionFacts
 	targets     map[uint16]callKind
 	labels      map[uint32]string
@@ -317,18 +341,18 @@ type codeScanner struct {
 	at          hit
 	inPinner    bool
 	inIntegrity bool
-	constants   map[uint16]int32
+	constants   *registerConstants
 }
 
 // method records references in one method body. Register constants are tracked
 // only across straight-line instructions, so a recorded FLAG_SECURE argument
 // always reaches the call from the constant that precedes it.
 func (s *codeScanner) method(code dex.Code) error {
-	if s.constants == nil {
-		s.constants = map[uint16]int32{}
+	if err := s.ctx.Err(); err != nil {
+		return err
 	}
 	constants := s.constants
-	clear(constants)
+	constants.clear()
 	loadsPin, addsPin := false, false
 	for i := 0; i < code.Len(); {
 		width, err := code.Width(i)
@@ -339,15 +363,15 @@ func (s *codeScanner) method(code dex.Code) error {
 		op, wide, narrow := byte(unit), unit>>8, unit>>8&0xf
 		switch {
 		case op == 0x12:
-			constants[narrow] = int32(int16(unit)) >> 12
+			constants.set(narrow, int32(int16(unit))>>12)
 		case op == 0x13:
-			constants[wide] = int32(int16(code.Unit(i + 1)))
+			constants.set(wide, int32(int16(code.Unit(i+1))))
 		case op == 0x14:
-			constants[wide] = int32(uint32(code.Unit(i+1)) | uint32(code.Unit(i+2))<<16)
+			constants.set(wide, int32(uint32(code.Unit(i+1))|uint32(code.Unit(i+2))<<16))
 		case op == 0x15:
-			constants[wide] = int32(uint32(code.Unit(i+1)) << 16)
+			constants.set(wide, int32(uint32(code.Unit(i+1))<<16))
 		case op == 0x1a || op == 0x1b:
-			delete(constants, wide)
+			constants.forget(wide)
 			index := uint32(code.Unit(i + 1))
 			if op == 0x1b {
 				index |= uint32(code.Unit(i+2)) << 16
@@ -366,16 +390,16 @@ func (s *codeScanner) method(code dex.Code) error {
 			if op == 0x04 || op == 0x53 {
 				register = narrow
 			}
-			delete(constants, register)
-			delete(constants, register+1)
+			constants.forget(register)
+			constants.forget(register + 1)
 		case op == 0x01 || op == 0x07 || op >= 0x52 && op <= 0x58:
-			delete(constants, narrow)
+			constants.forget(narrow)
 		case op == 0x02 || op == 0x08 || op == 0x0a || op == 0x0c || op == 0x1c || op == 0x22 || op >= 0x60 && op <= 0x66:
-			delete(constants, wide)
+			constants.forget(wide)
 		case unit == 0x0000 || op == 0x1f || op >= 0x59 && op <= 0x5f || op >= 0x67 && op <= 0x6d:
 			// No register is written.
 		default:
-			clear(constants)
+			constants.clear()
 		}
 		i += width
 	}
@@ -391,7 +415,7 @@ type argument struct {
 	known bool
 }
 
-func invokeArguments(code dex.Code, i int, constants map[uint16]int32) [3]argument {
+func invokeArguments(code dex.Code, i int, constants *registerConstants) [3]argument {
 	unit, first := code.Unit(i), code.Unit(i+2)
 	count := unit >> 12
 	register := func(n uint16) uint16 { return first >> (4 * n) & 0xf }
@@ -401,7 +425,7 @@ func invokeArguments(code dex.Code, i int, constants map[uint16]int32) [3]argume
 	}
 	var out [3]argument
 	for n := range min(count, 3) {
-		out[n].value, out[n].known = constants[register(n)]
+		out[n] = constants.get(register(n))
 	}
 	return out
 }

@@ -57,6 +57,8 @@ No state means the protection works. Entries do not affect the report outcome, p
 
 Analyze release builds. Flutter debug builds keep Dart code in a form that is not inspected. Release builds that strip or obfuscate Dart symbols drop package names, and R8 renames library classes, so more entries stay `unknown`. `owner: app` means the class is under the first segments of the application ID, which includes shared libraries of the same organization. An app that runs `su` itself can also match the root-check strings.
 
+Import currently rejects an archive with member names that differ only in case, because they would overwrite each other on a case-insensitive disk. Release builds with shortened resource paths, such as `res/9N.png` next to `res/9n.png`, can hit this rule and then cannot be analyzed.
+
 ## Private lab configuration
 
 `--lab-config` accepts strict JSON schema `bulwark/lab-config@1`; the file must be an absolute path and safely private (mode `0600` in a `0700` owner-only parent directory). Example shape; replace placeholders only with your own authorized, independently established values:

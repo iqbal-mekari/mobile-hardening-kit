@@ -1,6 +1,7 @@
 package axml_test
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,7 +11,7 @@ import (
 )
 
 func tree() *axml.Node {
-	return &axml.Node{Name: "root", Attrs: map[string]string{}, Children: []*axml.Node{
+	return &axml.Node{Name: "root", AndroidAttrs: map[string]string{"label": "android"}, Children: []*axml.Node{
 		{Name: "item", Attrs: map[string]string{"enabled": "true", "off": "false", "label": strings.Repeat("x", 200)}, Text: "value"},
 	}}
 }
@@ -23,6 +24,26 @@ func TestParseCompiledXML(t *testing.T) {
 				t.Fatalf("tree = %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestAttributesKeepNamespacesApart(t *testing.T) {
+	got, err := axml.Parse([]byte(`<a xmlns:android="http://schemas.android.com/apk/res/android" xmlns:x="http://example.com/x" x:v="foreign" v="own" android:v="platform"/>`))
+	if err != nil || got.Attrs["v"] != "own" || got.AndroidAttrs["v"] != "platform" {
+		t.Fatalf("node = %+v, %v", got, err)
+	}
+}
+
+func TestFilePathsLimitsDistinctPaths(t *testing.T) {
+	var paths []string
+	for i := range 33 {
+		paths = append(paths, fmt.Sprintf("res/%d.xml", i))
+	}
+	if got, _, err := axml.FilePaths(axmltest.Table(0x7f150003, axmltest.Dense, paths[:32]...), 0x7f150003); err != nil || len(got) != 32 {
+		t.Fatalf("32 paths = %d, %v", len(got), err)
+	}
+	if _, _, err := axml.FilePaths(axmltest.Table(0x7f150003, axmltest.Dense, paths...), 0x7f150003); err == nil {
+		t.Fatal("accepted 33 paths")
 	}
 }
 

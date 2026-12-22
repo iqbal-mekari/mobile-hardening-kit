@@ -203,7 +203,7 @@ struct EmbeddedSignature: Equatable {
 
 /// The two non-personal keys read from `embedded.mobileprovision`. Nothing else in the profile
 /// (names, certificates, device identifiers) is kept or reported. The CMS signature around the
-/// property list is not verified.
+/// property list is not verified. A file with more than one property list is ambiguous and rejected.
 struct ProvisioningProfile: Equatable {
   var teams: Set<String> = []
   var getTaskAllow: Bool?
@@ -213,6 +213,8 @@ struct ProvisioningProfile: Equatable {
       let data = source.read(at: 0, count: Int(source.size)),
       let start = data.range(of: Data("<?xml".utf8)),
       let end = data.range(of: Data("</plist>".utf8), in: start.upperBound..<data.endIndex),
+      data.range(of: Data("<?xml".utf8), in: start.upperBound..<data.endIndex) == nil,
+      data.range(of: Data("</plist>".utf8), in: end.upperBound..<data.endIndex) == nil,
       let plist = try? PropertyListSerialization.propertyList(
         from: data.subdata(in: start.lowerBound..<end.upperBound), format: nil) as? [String: Any]
     else { return nil }

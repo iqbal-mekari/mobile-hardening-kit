@@ -8,7 +8,8 @@ import (
 // FilePaths returns the distinct string values of a resource ID across every
 // configuration in a resources.arsc table. For file resources these are paths
 // inside the APK. unresolved reports that at least one configuration holds
-// something else, such as a reference to another resource.
+// something else, such as a reference to another resource. More than
+// maxPaths distinct paths are an error, which also bounds the search below.
 func FilePaths(table []byte, id uint32) (paths []string, unresolved bool, err error) {
 	doc, _, err := nextChunk(table)
 	if err != nil || doc.kind != chunkTable {
@@ -53,6 +54,9 @@ func FilePaths(table []byte, id uint32) (paths []string, unresolved bool, err er
 					return nil, false, err
 				}
 				if !slices.Contains(paths, path) {
+					if len(paths) == maxPaths {
+						return nil, false, ErrMalformed
+					}
 					paths = append(paths, path)
 				}
 			}
@@ -60,6 +64,8 @@ func FilePaths(table []byte, id uint32) (paths []string, unresolved bool, err er
 	}
 	return paths, unresolved, nil
 }
+
+const maxPaths = 32
 
 type entryKind int
 

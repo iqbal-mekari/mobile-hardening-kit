@@ -80,16 +80,16 @@ func Markdown(r model.Report) ([]byte, error) {
 		return nil, err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Bulwark report\n\n- Artifact: `%s`\n- Platform: %s\n- Outcome: %s\n\n## Findings\n", html.EscapeString(r.Artifact.SHA256), html.EscapeString(string(r.Artifact.Platform)), html.EscapeString(string(r.Outcome)))
+	fmt.Fprintf(&b, "# Bulwark report\n\n- Artifact: `%s`\n- Platform: %s\n- Outcome: %s\n\n## Findings\n", codeText(r.Artifact.SHA256), plainText(string(r.Artifact.Platform)), plainText(string(r.Outcome)))
 	if len(r.Findings) == 0 {
 		b.WriteString("\nNo findings reported.\n")
 	}
 	for _, f := range r.Findings {
-		fmt.Fprintf(&b, "\n### %s — %s\n\n%s\n\nSeverity: %s; confidence: %s\n", html.EscapeString(f.Title), html.EscapeString(string(f.Severity)), html.EscapeString(f.Description), html.EscapeString(string(f.Severity)), html.EscapeString(string(f.Confidence)))
+		fmt.Fprintf(&b, "\n### %s — %s\n\n%s\n\nSeverity: %s; confidence: %s\n", plainText(f.Title), plainText(string(f.Severity)), plainText(f.Description), plainText(string(f.Severity)), plainText(string(f.Confidence)))
 		for _, e := range f.Evidence {
-			fmt.Fprintf(&b, "\n- Evidence (%s): %s", html.EscapeString(e.Kind), html.EscapeString(e.Detail))
+			fmt.Fprintf(&b, "\n- Evidence (%s): %s", plainText(e.Kind), plainText(e.Detail))
 			if e.Location != "" {
-				fmt.Fprintf(&b, " at `%s`", html.EscapeString(e.Location))
+				fmt.Fprintf(&b, " at `%s`", codeText(e.Location))
 			}
 			b.WriteByte('\n')
 		}
@@ -98,22 +98,38 @@ func Markdown(r model.Report) ([]byte, error) {
 		b.WriteString("\n## Protections\n\nStatic evidence of protections in the artifact. \"unknown\" does not mean absent, and no entry was verified at runtime.\n")
 	}
 	for _, p := range r.Protections {
-		fmt.Fprintf(&b, "\n### %s: %s\n\n%s\n", html.EscapeString(p.Name), html.EscapeString(string(p.State)), html.EscapeString(p.Reason))
+		fmt.Fprintf(&b, "\n### %s: %s\n\n%s\n", plainText(p.Name), plainText(string(p.State)), plainText(p.Reason))
 		for _, e := range p.Evidence {
-			fmt.Fprintf(&b, "\n- Evidence (%s): %s", html.EscapeString(e.Kind), html.EscapeString(e.Detail))
+			fmt.Fprintf(&b, "\n- Evidence (%s): %s", plainText(e.Kind), plainText(e.Detail))
 			if e.Location != "" {
-				fmt.Fprintf(&b, " at `%s`", html.EscapeString(e.Location))
+				fmt.Fprintf(&b, " at `%s`", codeText(e.Location))
 			}
 		}
-		fmt.Fprintf(&b, "\n- Limitation: %s\n", html.EscapeString(p.Limitation))
+		fmt.Fprintf(&b, "\n- Limitation: %s\n", plainText(p.Limitation))
 	}
 	if len(r.Limitations) > 0 {
 		b.WriteString("\n## Limitations\n")
 		for _, l := range r.Limitations {
-			fmt.Fprintf(&b, "\n- %s", html.EscapeString(l))
+			fmt.Fprintf(&b, "\n- %s", plainText(l))
 		}
 	}
 	return []byte(b.String()), nil
+}
+
+// plainText makes artifact-controlled text inert in Markdown. Entities cannot
+// open a link, an image, a code span or emphasis, and no automatic link forms.
+func plainText(s string) string {
+	return markdownText.Replace(html.EscapeString(s))
+}
+
+var markdownText = strings.NewReplacer(
+	"[", "&#91;", "]", "&#93;", "`", "&#96;", "*", "&#42;", "\\", "&#92;", "://", "&#58;//", "\r", " ", "\n", " ",
+)
+
+// codeText prepares text for a code span, where entities are not decoded. A
+// backtick would close the span.
+func codeText(s string) string {
+	return strings.NewReplacer("`", "'", "\r", " ", "\n", " ").Replace(html.EscapeString(s))
 }
 func safeReport(r model.Report) model.Report {
 	for i := range r.Checks {
