@@ -389,9 +389,42 @@ class MobileHardeningKitPluginTest {
     val checks = report["checks"] as List<Map<String, Any>>
     assertEquals(listOf(
       "android.signer.matches_expected", "android.install_source.matches_expected",
-      "android.native_libraries.match_expected", "ios.bundled_images.match_expected"
+      "android.native_libraries.match_expected", "ios.bundled_images.match_expected",
+      "android.debuggable", "android.app.virtual_host", "android.app.secondary_profile",
+      "ios.signing_identity.matches_expected"
     ), checks.map { it["id"] })
     assertTrue(report["signals"] is List<*>)
+  }
+
+  @Test
+  fun checkLocationReturnsOneCheckMapOffTheMainThread() {
+    val pending = call("checkLocation")
+    assertFalse("the platform thread is not blocked", pending.succeeded)
+    val result = callAsync("checkLocation")
+    assertEquals(
+      mapOf(
+        "id" to "android.location.mock", "outcome" to "unavailable",
+        "reason" to "location_permission_not_granted", "evidence" to emptyMap<String, Any>()
+      ),
+      result.success
+    )
+    assertEquals(Looper.getMainLooper().thread, result.successThread)
+  }
+
+  @Test
+  fun checkLocationFailuresAndDetachUseErrors() {
+    val failing = mock(MobileHardeningKit::class.java)
+    `when`(failing.checkLocation()).thenThrow(IllegalStateException("boom"))
+    ReflectionHelpers.setField(plugin, "kit", failing)
+    val result = call("checkLocation")
+    val deadline = System.nanoTime() + 10_000_000_000L
+    while (result.errorCode == null && System.nanoTime() < deadline) {
+      shadowOf(Looper.getMainLooper()).idle()
+      Thread.sleep(5)
+    }
+    assertEquals("location_failed", result.errorCode)
+    ReflectionHelpers.getField<java.util.concurrent.ExecutorService>(plugin, "worker").shutdown()
+    assertEquals("unavailable", call("checkLocation").errorCode)
   }
 
   @Test
@@ -409,6 +442,8 @@ class MobileHardeningKitPluginTest {
       mapOf("baseline" to mapOf("unknownField" to emptyList<String>())),
       mapOf("baseline" to mapOf("androidInstallerPackages" to listOf("com.example", 7))),
       mapOf("baseline" to mapOf("iosBundledImages" to "not a list")),
+      mapOf("baseline" to mapOf("iosTeamIdentifiers" to "not a list")),
+      mapOf("baseline" to mapOf("iosTeamIdentifiers" to listOf(7))),
       mapOf("baseline" to mapOf("androidNativeLibraryDigests" to "not a map")),
       mapOf("baseline" to mapOf("androidNativeLibraryDigests" to mapOf(7 to "digest"))),
       mapOf("baseline" to mapOf("androidNativeLibraryDigests" to mapOf("lib/x/libapp.so" to 7)))
@@ -428,7 +463,8 @@ class MobileHardeningKitPluginTest {
         "baseline" to mapOf(
           "androidInstallerPackages" to listOf("com.example.store"),
           "androidNativeLibraryDigests" to mapOf("lib/arm64-v8a/libapp.so" to "cd".repeat(32)),
-          "iosBundledImages" to listOf("Frameworks/example.framework/example")
+          "iosBundledImages" to listOf("Frameworks/example.framework/example"),
+          "iosTeamIdentifiers" to listOf("ABCDE12345")
         )
       )
     )
