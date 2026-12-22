@@ -187,7 +187,7 @@ func (g *Gateway) registerCore() {
 	register(g, "get_job", "Authoritative stored job state. Poll this for terminal state.", g.getJob)
 	register(g, "job_events", "Bounded read of job progress events after a sequence number.", g.jobEvents)
 	register(g, "cancel_job", "Request cancellation. The job may stay cancelling/restoring; poll get_job for the final state.", g.cancelJob)
-	register(g, "get_report", "Validated report for a finished job (checks, findings, limitations).",
+	register(g, "get_report", "Validated report for a finished job (checks, findings, protections, limitations). Protections are static evidence: unknown does not mean absent.",
 		func(ctx context.Context, in jobIDInput) (any, error) { return g.b.Report(ctx, in.JobID) })
 	register(g, "list_findings", "Paginated findings for a job.",
 		func(ctx context.Context, in jobPageInput) (any, error) {

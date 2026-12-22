@@ -11,20 +11,19 @@ import (
 	"github.com/iqbal-mekari/mobile-hardening-kit/mhk-bulwark/internal/model"
 )
 
+// syntheticR2Header is hand-written from the fields validateR2HeaderSupport
+// requires. It is not captured r2flutter output: the addresses are placeholders
+// and a real header carries more fields.
+const syntheticR2Header = `{"kind":2,"hash":"0451907c2eaa8467e848c0067bfe8ed4","version_source":"exact-hash","dart_version":"3.13.0","cws":8,"iso_data":4096,"iso_instr":8192,"cluster":{}}`
+
 func TestValidateR2HeaderSupport(t *testing.T) {
-	valid, err := os.ReadFile("/private/tmp/bulwark-pinned-header-20261107.sfwumytq/ios-jH.stdout")
-	if err != nil {
-		t.Fatal(err)
-	}
+	valid := []byte(syntheticR2Header)
 	if err := validateR2HeaderSupport(valid); err != nil {
-		t.Fatalf("actual supported header rejected: %v", err)
+		t.Fatalf("supported header rejected: %v", err)
 	}
-	android, err := os.ReadFile("/private/tmp/bulwark-backend-android-r2-obf-20261107a/private/process-logs/process-0003.stdout")
-	if err != nil {
-		t.Fatal(err)
-	}
+	android := []byte(strings.Replace(syntheticR2Header, `"cws":8`, `"cws":4`, 1))
 	if err := validateR2HeaderSupport(android); err != nil {
-		t.Fatalf("actual supported cws=4 Android header rejected: %v", err)
+		t.Fatalf("supported cws=4 Android header rejected: %v", err)
 	}
 	for _, invalid := range [][]byte{
 		[]byte(strings.Replace(string(android), `"cws":4`, `"cws":5`, 1)),

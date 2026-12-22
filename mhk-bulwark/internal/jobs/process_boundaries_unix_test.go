@@ -58,15 +58,12 @@ func TestProcessBoundaryHelper(t *testing.T) {
 		if err := cmd.Start(); err != nil {
 			os.Exit(93)
 		}
-		// Publish only after the grandchild is started. The parent test cancels
-		// RunProcess after reading this handshake.
-		for i := 0; i < 500; i++ {
-			if _, err := os.Stat(os.Getenv("MHK_PROCESS_BOUNDARY_PID_FILE")); err == nil {
-				break
-			}
-			time.Sleep(time.Millisecond * 2)
+		// Stay alive until RunProcess signals the group. Exiting as soon as the
+		// grandchild publishes its PID would let RunProcess return normally
+		// before the parent test cancels it.
+		for {
+			time.Sleep(time.Hour)
 		}
-		os.Exit(0)
 	}
 }
 
