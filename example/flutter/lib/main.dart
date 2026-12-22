@@ -91,6 +91,9 @@ class _SignalExplorerPageState extends State<SignalExplorerPage> {
   Object? _error;
   String? _checkError;
   Map<String, Object?>? _result;
+  bool _reportLoading = false;
+  IntegrityReport? _report;
+  Object? _reportError;
   late final Uri? _backend = _backendUri();
   late final int? _projectNumber = _projectNumberValue();
   static final bool _isAndroid = !kIsWeb && Platform.isAndroid;
@@ -274,6 +277,26 @@ class _SignalExplorerPageState extends State<SignalExplorerPage> {
     }
   }
 
+  Future<void> _refreshReport() async {
+    if (_reportLoading) return;
+    setState(() {
+      _reportLoading = true;
+      _reportError = null;
+    });
+    try {
+      final report = await _kit.report();
+      if (mounted) setState(() => _report = report);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _report = null;
+        _reportError = error;
+      });
+    } finally {
+      if (mounted) setState(() => _reportLoading = false);
+    }
+  }
+
   @override
   void dispose() {
     _subscription?.cancel();
@@ -313,6 +336,50 @@ class _SignalExplorerPageState extends State<SignalExplorerPage> {
           label: const Text('Scan now'),
         ),
         if (_loading) const LinearProgressIndicator(),
+        const Divider(height: 32),
+        Text(
+          'Runtime integrity report',
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+        const Text(
+          'Point-in-time observations and checks. Findings are heuristic, not a security guarantee.',
+        ),
+        FilledButton.icon(
+          key: const ValueKey<String>('refresh-report'),
+          onPressed: _reportLoading ? null : _refreshReport,
+          icon: const Icon(Icons.fact_check),
+          label: const Text('Refresh report'),
+        ),
+        if (_reportLoading) const LinearProgressIndicator(),
+        if (_reportError != null)
+          ListTile(
+            leading: const Icon(Icons.error_outline),
+            title: const Text('Report unavailable'),
+            subtitle: Text('$_reportError'),
+          ),
+        if (_report case final report?) ...<Widget>[
+          Text('Observed at: ${report.observedAt.toIso8601String()}'),
+          for (final check in report.checks)
+            ListTile(
+              key: ValueKey<String>('report-${check.id}'),
+              title: Text(check.id),
+              subtitle: Text(
+                '${switch (check.outcome) {
+                  IntegrityCheckOutcome.observed => 'observed',
+                  IntegrityCheckOutcome.notDetected => 'not_detected',
+                  IntegrityCheckOutcome.notConfigured => 'not_configured',
+                  IntegrityCheckOutcome.unavailable => 'unavailable',
+                  IntegrityCheckOutcome.unsupported => 'unsupported',
+                  IntegrityCheckOutcome.error => 'error',
+                }}: ${check.reason}\nEvidence: ${jsonEncode(check.evidence)}',
+              ),
+            ),
+          const Text('Report observations'),
+          SelectableText(
+            _formatSignals(report.signals),
+            key: const ValueKey<String>('report-signals-json'),
+          ),
+        ],
         if (_error != null)
           ListTile(
             leading: const Icon(Icons.error_outline),

@@ -1,0 +1,1 @@
+Ingest test fixtures are generated in Go tests to keep the repository free of proprietary APK/IPA binaries. Synthetic ZIP fixture members use minimal XML plist/manifest documents, handcrafted malformed Mach-O bytes, and fake process-runner output; they are not application artifacts and cannot be treated as signature-valid installs.

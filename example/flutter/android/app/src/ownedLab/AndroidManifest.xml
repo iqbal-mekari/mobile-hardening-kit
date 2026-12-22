@@ -1,0 +1,17 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Deliberately debuggable only in the isolated, never-published LAB flavor:
+         release-mode Dart AOT still needs run-as for private host evidence export. -->
+    <application android:label="Mobile Hardening Kit LAB" android:debuggable="true"
+        tools:replace="android:label" tools:ignore="HardcodedDebugMode">
+        <activity
+            android:name=".OwnedLabActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize" />
+    </application>
+</manifest>

@@ -1,7 +1,7 @@
 // swift-tools-version:5.5
 import PackageDescription
 
-// Native iOS integration. The Flutter plugin pod (ios/mobile_hardening_kit.podspec) compiles the same sources.
+// Flutter's pod compiles the same core from kit/ios/Classes/Core.
 let package = Package(
   name: "MobileHardeningKit",
   platforms: [.iOS(.v15)],
@@ -11,13 +11,13 @@ let package = Package(
   targets: [
     .target(
       name: "MobileHardeningKit",
-      path: "ios/Classes/Core",
+      path: "kit/ios/Classes/Core",
       resources: [.copy("PrivacyInfo.xcprivacy")]
     ),
     .testTarget(
       name: "MobileHardeningKitTests",
       dependencies: ["MobileHardeningKit"],
-      path: "ios/Tests/MobileHardeningKitTests"
+      path: "kit/ios/Tests/MobileHardeningKitTests"
     ),
   ]
 )

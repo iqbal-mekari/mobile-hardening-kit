@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"func\":\"main\",\"pc\":\"0x1000\",\"kind\":\"PP\",\"pool_idx\":4,\"value\":\"synthetic text\"}\n")

@@ -62,9 +62,7 @@ final class RunnerTests: XCTestCase {
       let emulator = try XCTUnwrap(signals.first { $0["type"] as? String == "emulator" })
       let types = signals.compactMap { $0["type"] as? String }
       XCTAssertEqual(Set(types).count, types.count)
-      for signal in signals {
-        XCTAssertNil(signal["confidence"])
-      }
+      for signal in signals { XCTAssertNil(signal["confidence"]) }
       XCTAssertEqual((emulator["metadata"] as? [String: String])?["environment"], "simulator")
     #else
       throw XCTSkip("Simulator signal is only emitted by simulator builds.")
@@ -100,9 +98,7 @@ final class RunnerTests: XCTestCase {
 
   func testAppSwitcherProtectionDoesNotRequireEventSubscription() throws {
     let window = try makeKeyWindow()
-
     let state = try setProtection(["obscureAppSwitcher": true])
-
     XCTAssertEqual(state["obscuresAppSwitcher"] as? Bool, true)
     NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
     XCTAssertEqual(overlays(in: window, MobileHardeningKit.obscuringViewIdentifier).count, 1)
@@ -114,7 +110,6 @@ final class RunnerTests: XCTestCase {
     let state = try setProtection([
       "blockCapture": false, "obscureWhileCaptured": true, "obscureAppSwitcher": false,
     ])
-
     XCTAssertEqual(
       Set(state.keys),
       ["captureBlocked", "obscuresWhileCaptured", "obscuresAppSwitcher", "unavailable"])
@@ -126,9 +121,7 @@ final class RunnerTests: XCTestCase {
 
   func testMissingArgumentsRequestNoProtection() throws {
     let window = try makeKeyWindow()
-
     let state = try setProtection(nil)
-
     XCTAssertEqual(state["captureBlocked"] as? Bool, false)
     XCTAssertEqual(state["obscuresWhileCaptured"] as? Bool, false)
     XCTAssertEqual(state["obscuresAppSwitcher"] as? Bool, false)
@@ -140,11 +133,7 @@ final class RunnerTests: XCTestCase {
     let window = try makeKeyWindow()
     let originalSuperlayer = try XCTUnwrap(window.layer.superlayer)
     let originalIndex = originalSuperlayer.sublayers?.firstIndex(of: window.layer)
-
     let state = try setProtection(["blockCapture": true])
-
-    // The simulator exposes the secure-entry sublayer, so the best-effort technique applies here;
-    // failure reasons are covered by the core tests through the injectable container.
     XCTAssertEqual(state["captureBlocked"] as? Bool, true)
     XCTAssertEqual(state["unavailable"] as? [String], [])
     let secureLayer = try XCTUnwrap(window.layer.superlayer)
@@ -152,7 +141,6 @@ final class RunnerTests: XCTestCase {
     let field = try XCTUnwrap(secureLayer.superlayer?.delegate as? UITextField)
     XCTAssertTrue(field.isSecureTextEntry)
     XCTAssertTrue(secureLayer.superlayer?.superlayer === originalSuperlayer)
-
     XCTAssertEqual(try setProtection(["blockCapture": false])["captureBlocked"] as? Bool, false)
     XCTAssertTrue(window.layer.superlayer === originalSuperlayer)
     XCTAssertEqual(originalSuperlayer.sublayers?.firstIndex(of: window.layer), originalIndex)
@@ -160,7 +148,6 @@ final class RunnerTests: XCTestCase {
 
   func testTheRemovedBooleanMethodIsNotImplemented() {
     let response = call("setScreenProtectionEnabled", ["enabled": true])
-
     XCTAssertTrue((response as AnyObject) === FlutterMethodNotImplemented)
   }
 
@@ -168,7 +155,6 @@ final class RunnerTests: XCTestCase {
     let plugin = MobileHardeningKitPlugin()
     var response: Any?
     plugin.handle(FlutterMethodCall(methodName: "snapshot", arguments: nil)) { response = $0 }
-
     let signals = try XCTUnwrap(response as? [[String: Any]])
     for signal in signals {
       XCTAssertEqual(Set(signal.keys), ["type", "observedAt", "metadata"])
@@ -183,7 +169,6 @@ final class RunnerTests: XCTestCase {
     let plugin = MobileHardeningKitPlugin()
     var response: Any?
     plugin.handle(FlutterMethodCall(methodName: "unknown", arguments: nil)) { response = $0 }
-
     XCTAssertTrue((response as AnyObject) === FlutterMethodNotImplemented)
   }
 
@@ -194,14 +179,12 @@ final class RunnerTests: XCTestCase {
       plugin.onListen(withArguments: nil) { event in
         if let map = event as? [String: Any] { events.append(map) }
       })
-
     NotificationCenter.default.post(
       name: UIApplication.userDidTakeScreenshotNotification, object: nil)
     let delivered = expectation(description: "event delivered")
     DispatchQueue.main.async { delivered.fulfill() }
     wait(for: [delivered], timeout: 2)
     XCTAssertEqual(events.first?["type"] as? String, "screenshotTaken")
-
     XCTAssertNil(plugin.onCancel(withArguments: nil))
     let count = events.count
     NotificationCenter.default.post(
@@ -230,7 +213,6 @@ final class RunnerTests: XCTestCase {
 
   func testCheckIntegrityNowReturnsNilWhetherOrNotMonitoring() {
     XCTAssertNil(call("checkIntegrityNow", nil))
-
     let handler = plugin.integrityStreamHandler
     XCTAssertNil(handler.onListen(withArguments: nil) { _ in })
     XCTAssertNil(call("checkIntegrityNow", nil))
@@ -242,17 +224,13 @@ final class RunnerTests: XCTestCase {
     try XCTSkipUnless(isSimulator, "The simulator always reports an emulator finding.")
     let handler = plugin.integrityStreamHandler
     var events: [[String: Any]] = []
-
     XCTAssertNil(
-      handler.onListen(
-        withArguments: [
-          "intervalMs": 5000, "checkOnResume": false,
-          "expectedSigningCertificateSha256": "ignored", "trustedAccessibilityPackages": ["a"],
-        ]
-      ) { event in
+      handler.onListen(withArguments: [
+        "intervalMs": 5000, "checkOnResume": false,
+        "expectedSigningCertificateSha256": "ignored", "trustedAccessibilityPackages": ["a"],
+      ]) { event in
         if let map = event as? [String: Any] { events.append(map) }
       })
-
     let emulator = try XCTUnwrap(events.first { $0["type"] as? String == "emulator" })
     let metadata = try XCTUnwrap(emulator["metadata"] as? [String: Any])
     XCTAssertEqual(metadata["change"] as? String, "detected")
@@ -263,7 +241,6 @@ final class RunnerTests: XCTestCase {
       XCTAssertNotEqual(event["type"] as? String, "screenCaptureActive")
       XCTAssertNotEqual(event["type"] as? String, "externalDisplay")
     }
-
     let count = events.count
     call("checkIntegrityNow", nil).map { XCTFail("unexpected \($0)") }
     XCTAssertEqual(events.count, count, "an unchanged manual pass reports nothing")
@@ -297,13 +274,11 @@ final class RunnerTests: XCTestCase {
       screen.append((event as? [String: Any])?["type"] as? String ?? "?")
     }
     integrity.removeAll()
-
     NotificationCenter.default.post(
       name: UIApplication.userDidTakeScreenshotNotification, object: nil)
     pumpMainQueue()
     XCTAssertEqual(screen.first, "screenshotTaken")
     XCTAssertFalse(integrity.contains("screenshotTaken"))
-
     _ = plugin.onCancel(withArguments: nil)
     screen.removeAll()
     _ = handler.onCancel(withArguments: nil)
@@ -314,8 +289,6 @@ final class RunnerTests: XCTestCase {
     XCTAssertTrue(integrity.isEmpty)
   }
 
-  /// Drives a real `FlutterEventChannel`: the sink Flutter passes to `onListen` is live while the
-  /// core delivers the start pass synchronously.
   func testStartPassReachesTheMessengerThroughARealEventChannel() throws {
     try XCTSkipUnless(isSimulator, "The simulator always reports an emulator finding.")
     let messenger = FakeMessenger()
@@ -324,12 +297,10 @@ final class RunnerTests: XCTestCase {
     channel.setStreamHandler(plugin.integrityStreamHandler)
     let codec = FlutterStandardMethodCodec.sharedInstance()
     let handle = try XCTUnwrap(messenger.handlers[name])
-
     func send(_ method: String, _ arguments: Any?) {
       let message = codec.encode(FlutterMethodCall(methodName: method, arguments: arguments))
       handle(message) { _ in }
     }
-
     send("listen", ["intervalMs": 30000, "checkOnResume": true])
     let delivered = messenger.sent.filter { $0.channel == name }.compactMap {
       entry -> [String: Any]? in
@@ -337,10 +308,115 @@ final class RunnerTests: XCTestCase {
       return codec.decodeEnvelope(data) as? [String: Any]
     }
     XCTAssertTrue(delivered.contains { $0["type"] as? String == "emulator" }, "\(delivered)")
-
     send("cancel", nil)
     let count = messenger.sent.count
     XCTAssertNil(call("checkIntegrityNow", nil))
     XCTAssertEqual(messenger.sent.count, count)
   }
+
+  func testReportMethodReturnsCanonicalMapWithoutChangingActiveStreams() throws {
+    XCTAssertNil(plugin.onListen(withArguments: nil) { _ in })
+    let integrityHandler = plugin.integrityStreamHandler
+    XCTAssertNil(integrityHandler.onListen(withArguments: ["intervalMs": 30000]) { _ in })
+    let delivered = expectation(description: "native report map")
+    plugin.handle(FlutterMethodCall(methodName: "report", arguments: ["baseline": [:]])) { value in
+      let report = value as? [String: Any]
+      XCTAssertEqual(report?["schema"] as? String, "mhk/integrity-report@1")
+      let checks = report?["checks"] as? [[String: Any]]
+      XCTAssertEqual(
+        checks?.compactMap { $0["id"] as? String },
+        [
+          "android.signer.matches_expected", "android.install_source.matches_expected",
+          "android.native_libraries.match_expected", "ios.bundled_images.match_expected",
+        ])
+      XCTAssertEqual(checks?.last?["outcome"] as? String, "not_configured")
+      XCTAssertNotNil(report?["signals"] as? [[String: Any]])
+      delivered.fulfill()
+    }
+    wait(for: [delivered], timeout: 2)
+    XCTAssertNil(plugin.onCancel(withArguments: nil))
+    XCTAssertNil(integrityHandler.onCancel(withArguments: nil))
+  }
+
+  func testReportMethodPropagatesMalformedBaselineAsPlatformError() {
+    let received = expectation(description: "invalid baseline")
+    plugin.handle(
+      FlutterMethodCall(
+        methodName: "report",
+        arguments: [
+          "baseline": ["iosBundledImages": ["../escape"]]
+        ])
+    ) { value in
+      XCTAssertEqual((value as? FlutterError)?.code, "invalid_baseline")
+      received.fulfill()
+    }
+    wait(for: [received], timeout: 2)
+  }
+
+  func testReportRejectsUnknownBaselineKeysAndMalformedKnownFieldTypes() {
+    let invalidBaselines: [[String: Any]] = [
+      ["unexpected": []],
+      ["androidInstallerPackages": "not-an-array"],
+      ["androidNativeLibraryDigests": ["lib/flutter/libapp.so": 42]],
+      ["iosBundledImages": ["valid/image", 7]],
+    ]
+    for baseline in invalidBaselines {
+      let received = expectation(description: "invalid baseline rejected")
+      plugin.handle(
+        FlutterMethodCall(methodName: "report", arguments: ["baseline": baseline])
+      ) { value in
+        XCTAssertEqual((value as? FlutterError)?.code, "invalid_baseline")
+        received.fulfill()
+      }
+      wait(for: [received], timeout: 2)
+    }
+  }
+
+  func testReportAcceptsCompleteValidBaselineAndReturnsAssessmentOutcome() throws {
+    let received = expectation(description: "valid baseline assessed")
+    plugin.handle(
+      FlutterMethodCall(
+        methodName: "report",
+        arguments: [
+          "baseline": [
+            "androidInstallerPackages": ["com.example.store"],
+            "androidNativeLibraryDigests": [
+              "lib/flutter/libapp.so":
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            ],
+            "iosBundledImages": ["Frameworks/Example.framework/Example"],
+          ]
+        ])
+    ) { value in
+      let report = value as? [String: Any]
+      let checks = report?["checks"] as? [[String: Any]]
+      XCTAssertEqual(checks?.last?["id"] as? String, "ios.bundled_images.match_expected")
+      XCTAssertTrue(
+        ["observed", "not_detected", "unavailable", "error"].contains(
+          checks?.last?["outcome"] as? String ?? ""))
+      received.fulfill()
+    }
+    wait(for: [received], timeout: 2)
+  }
+
+  func testReportConcurrentRequestReturnsBusyPlatformError() {
+    let arguments: [String: Any] = [
+      "baseline": ["iosBundledImages": ["Frameworks/Example.framework/Example"]]
+    ]
+    var responses: [Any?] = []
+    plugin.handle(FlutterMethodCall(methodName: "report", arguments: arguments)) {
+      responses.append($0)
+    }
+    plugin.handle(FlutterMethodCall(methodName: "report", arguments: arguments)) {
+      responses.append($0)
+    }
+    let delivered = expectation(description: "both report responses")
+    DispatchQueue.main.async {
+      XCTAssertEqual(responses.count, 2)
+      XCTAssertTrue(responses.contains { ($0 as? FlutterError)?.code == "report_busy" })
+      delivered.fulfill()
+    }
+    wait(for: [delivered], timeout: 2)
+  }
+
 }

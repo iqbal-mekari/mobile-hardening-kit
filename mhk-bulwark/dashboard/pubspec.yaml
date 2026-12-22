@@ -1,0 +1,31 @@
+name: mhk_bulwark_dashboard
+description: Local mobile artifact analysis workbench.
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  flutter: ">=3.47.8"
+  sdk: '>=3.13.7 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  flutter_lints: 6.0.0
+
+flutter:
+
+  uses-material-design: true
+  fonts:
+    - family: RobotoCondensed
+      fonts:
+        - asset: assets/fonts/RobotoCondensed-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/RobotoCondensed-Bold.ttf
+          weight: 700
+

@@ -14,6 +14,18 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    flavorDimensions += "environment"
+    productFlavors {
+        standard {
+            dimension "environment"
+        }
+        ownedLab {
+            dimension "environment"
+            applicationIdSuffix ".lab"
+            // Lab label is declared in the flavor-only Android manifest.
+        }
+    }
+
     defaultConfig {
         applicationId = "com.mekari.mobile_hardening_kit_example"
         minSdk = 24

@@ -1,0 +1,2 @@
+go test fuzz v1
+string(`{"schema":"bulwark/lab-evidence@1","session_id":"not-a-nonce","sequence":0}`)

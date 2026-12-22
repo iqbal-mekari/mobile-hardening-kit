@@ -1,0 +1,2 @@
+go test fuzz v1
+string(`{"schema":"bulwark/lab-command@1","session_id":"0123456789abcdef0123456789abcdef","artifact_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","command":"rm -rf"}`)

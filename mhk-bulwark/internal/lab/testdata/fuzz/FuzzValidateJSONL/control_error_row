@@ -1,0 +1,2 @@
+go test fuzz v1
+string(`{"schema":"bulwark/lab-control@1","session_id":"0123456789abcdef0123456789abcdef","sequence":1,"artifact_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","observed_at":"2026-01-02T03:04:05Z","phase":"error","error":{"kind":"report_timeout","message":"not foreground"}}`)
