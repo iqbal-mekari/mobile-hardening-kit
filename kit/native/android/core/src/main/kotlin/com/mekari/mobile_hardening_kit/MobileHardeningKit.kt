@@ -4,8 +4,8 @@ import android.annotation.SuppressLint
 import android.annotation.TargetApi
 import android.app.Activity
 import android.content.Context
-import android.location.Location
 import android.hardware.display.DisplayManager
+import android.location.Location
 import android.os.Build
 import android.os.Debug
 import android.provider.Settings
@@ -132,7 +132,8 @@ class MobileHardeningKit internal constructor(
   private fun iosOnly(id: String) = IntegrityCheck(id, IntegrityCheckOutcome.UNSUPPORTED, "platform")
 
   /**
-   * Opt-in: whether the last known fix of any provider is marked as mock. Never called by [snapshot], [report]
+   * Opt-in: whether a last known fix from the past five minutes is marked as mock. Call it right after the app
+   * obtains a location; older fixes give `unavailable`. Never called by [snapshot], [report]
    * or the monitor. Never requests permission, starts location updates, or returns coordinates; `unavailable`
    * without a location permission granted to the host app. Safe to call off the main thread.
    */

@@ -7,12 +7,15 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
 import android.os.Build
+import android.os.SystemClock
 
 /** Read-only access to fixes the platform already holds; replaceable in tests. */
 internal interface LocationEvidence {
   fun permissionGranted(): Boolean
   fun providers(): List<String>
   fun lastKnownLocation(provider: String): Location?
+  /** Monotonic time since boot, comparable with [Location.getElapsedRealtimeNanos]. */
+  fun elapsedRealtimeNanos(): Long
 }
 
 internal class AndroidLocationEvidence(private val context: Context) : LocationEvidence {
@@ -28,6 +31,8 @@ internal class AndroidLocationEvidence(private val context: Context) : LocationE
   // The host app owns location permissions; this library declares none and only reads after permissionGranted().
   @SuppressLint("MissingPermission")
   override fun lastKnownLocation(provider: String): Location? = manager().getLastKnownLocation(provider)
+
+  override fun elapsedRealtimeNanos(): Long = SystemClock.elapsedRealtimeNanos()
 }
 
 /**
@@ -35,14 +40,24 @@ internal class AndroidLocationEvidence(private val context: Context) : LocationE
  * coordinates, accuracy or fix times. Heuristic: a tool with root access can hide the mock flag.
  */
 internal class LocationCheck(private val evidence: LocationEvidence) {
-  /** Assesses the last known fix of every provider. */
+  /**
+   * Assesses the recent last known fix of every provider. Android keeps the last fix after a mock provider is
+   * removed, so fixes older than [MAX_AGE_NANOS] do not decide the outcome; they are only counted.
+   */
   fun assessLastKnown(): IntegrityCheck = try {
     if (!evidence.permissionGranted()) {
       IntegrityCheck(ID, IntegrityCheckOutcome.UNAVAILABLE, "location_permission_not_granted")
     } else {
       val fixes = evidence.providers().mapNotNull(::fix)
-      if (fixes.isEmpty()) IntegrityCheck(ID, IntegrityCheckOutcome.UNAVAILABLE, "no_last_known_location")
-      else result(fixes)
+      val now = evidence.elapsedRealtimeNanos()
+      val (recent, stale) = fixes.partition { now - it.elapsedRealtimeNanos <= MAX_AGE_NANOS }
+      when {
+        fixes.isEmpty() -> IntegrityCheck(ID, IntegrityCheckOutcome.UNAVAILABLE, "no_last_known_location")
+        recent.isEmpty() -> IntegrityCheck(
+          ID, IntegrityCheckOutcome.UNAVAILABLE, "no_recent_location", mapOf("staleCount" to stale.size)
+        )
+        else -> result(recent, stale.size)
+      }
     }
   } catch (_: Exception) {
     IntegrityCheck(ID, IntegrityCheckOutcome.ERROR, "location_unreadable")
@@ -59,9 +74,9 @@ internal class LocationCheck(private val evidence: LocationEvidence) {
     null
   }
 
-  private fun result(fixes: List<Location>): IntegrityCheck {
+  private fun result(fixes: List<Location>, stale: Int = 0): IntegrityCheck {
     val mocked = fixes.count(::isMock)
-    val counts = mapOf("checkedCount" to fixes.size, "mockCount" to mocked)
+    val counts = mapOf("checkedCount" to fixes.size, "mockCount" to mocked, "staleCount" to stale)
     return if (mocked > 0) IntegrityCheck(ID, IntegrityCheckOutcome.OBSERVED, "mock_flag_set", counts)
       else IntegrityCheck(ID, IntegrityCheckOutcome.NOT_DETECTED, "mock_flag_clear", counts)
   }
@@ -72,5 +87,6 @@ internal class LocationCheck(private val evidence: LocationEvidence) {
 
   private companion object {
     const val ID = "android.location.mock"
+    const val MAX_AGE_NANOS = 5 * 60 * 1_000_000_000L
   }
 }
