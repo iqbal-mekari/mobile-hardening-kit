@@ -75,6 +75,7 @@ type Baseline struct {
 	AndroidInstallerPackages    []string          `json:"androidInstallerPackages,omitempty"`
 	AndroidNativeLibraryDigests map[string]string `json:"androidNativeLibraryDigests,omitempty"`
 	IOSBundledImages            []string          `json:"iosBundledImages,omitempty"`
+	IOSTeamIdentifiers          []string          `json:"iosTeamIdentifiers,omitempty"`
 }
 
 // Hooks integrate durable job/workspace state supplied by the application service.

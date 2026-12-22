@@ -80,7 +80,7 @@ const (
 
 var (
 	artifactIDPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
-	checkIDs             = map[string]bool{"android.signer.matches_expected": true, "android.install_source.matches_expected": true, "android.native_libraries.match_expected": true, "ios.bundled_images.match_expected": true}
+	checkIDs             = map[string]bool{"android.signer.matches_expected": true, "android.install_source.matches_expected": true, "android.native_libraries.match_expected": true, "ios.bundled_images.match_expected": true, "android.debuggable": true, "android.app.virtual_host": true, "android.app.secondary_profile": true, "ios.signing_identity.matches_expected": true}
 	sessionNoncePattern  = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	appIDPattern         = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`)
 	operatorLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$`)
@@ -381,7 +381,7 @@ type RuntimeReport struct {
 }
 
 func (r RuntimeReport) Validate() error {
-	if r.Schema != RuntimeReportSchema || !validUTC(r.ObservedAt) || len(r.Signals) > 256 || len(r.Checks) > 4 {
+	if r.Schema != RuntimeReportSchema || !validUTC(r.ObservedAt) || len(r.Signals) > 256 || len(r.Checks) > len(checkIDs) {
 		return errors.New("invalid runtime report header or bounds")
 	}
 	for _, s := range r.Signals {
@@ -396,8 +396,8 @@ func (r RuntimeReport) Validate() error {
 		}
 		seen[c.ID] = true
 	}
-	if len(seen) != 4 {
-		return errors.New("runtime report must include all four canonical checks")
+	if len(seen) != len(checkIDs) {
+		return errors.New("runtime report must include all canonical checks")
 	}
 	return nil
 }

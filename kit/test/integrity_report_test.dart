@@ -45,6 +45,30 @@ void main() {
         'reason': 'platform',
         'evidence': <Object?, Object?>{},
       },
+      <Object?, Object?>{
+        'id': 'android.debuggable',
+        'outcome': 'unsupported',
+        'reason': 'platform',
+        'evidence': <Object?, Object?>{},
+      },
+      <Object?, Object?>{
+        'id': 'android.app.virtual_host',
+        'outcome': 'unsupported',
+        'reason': 'platform',
+        'evidence': <Object?, Object?>{},
+      },
+      <Object?, Object?>{
+        'id': 'android.app.secondary_profile',
+        'outcome': 'unsupported',
+        'reason': 'platform',
+        'evidence': <Object?, Object?>{},
+      },
+      <Object?, Object?>{
+        'id': 'ios.signing_identity.matches_expected',
+        'outcome': 'unsupported',
+        'reason': 'platform',
+        'evidence': <Object?, Object?>{},
+      },
     ],
   };
 
@@ -212,6 +236,7 @@ void main() {
         'androidInstallerPackages': <String>['com.example.store'],
         'androidNativeLibraryDigests': <String, String>{},
         'iosBundledImages': <String>[],
+        'iosTeamIdentifiers': <String>[],
       });
       expect(screenListenCount, 1);
       expect(integrityListenCount, 1);
@@ -291,7 +316,7 @@ void main() {
     ];
     expect(report.signals.first.metadata['items'], expected);
     expect(report.checks.first.evidence['items'], expected);
-    expect(report.checks, hasLength(4));
+    expect(report.checks, hasLength(8));
     expect(() => report.signals.clear(), throwsUnsupportedError);
     expect(() => report.checks.clear(), throwsUnsupportedError);
     expect(() => report.signals.first.metadata.clear(), throwsUnsupportedError);
@@ -384,7 +409,7 @@ void main() {
     ),
     ('missing checks', <Object?>[], <Object?>[]),
     ('non-map signal', <Object?>['root'], reportMap('observed')['checks']),
-    ('non-map check', <Object?>[], <Object?>[null, null, null, null]),
+    ('non-map check', <Object?>[], List<Object?>.filled(8, null)),
   ]) {
     test('rejects report collections with $label', () {
       final raw = reportMap('observed')
@@ -616,6 +641,7 @@ void main() {
           'lib/arm64-v8a/libapp.so': 'a' * 64,
         },
         'iosBundledImages': <String>['Frameworks/App.framework/App'],
+        'iosTeamIdentifiers': <String>[],
       });
     },
   );
@@ -642,4 +668,59 @@ void main() {
       await expectLater(MobileHardeningKit().report(), throwsFormatException);
     },
   );
+
+  test('team identifiers are validated, bounded and sorted', () {
+    expect(
+      const IntegrityBaseline(iosTeamIdentifiers: {'ZZZZZZZZZZ', 'AAAAAAAAA1'})
+          .toMap()['iosTeamIdentifiers'],
+      <String>['AAAAAAAAA1', 'ZZZZZZZZZZ'],
+    );
+    for (final teams in <Set<String>>[
+      {'short'},
+      {'aaaaaaaaaa'},
+      {for (var i = 0; i < 9; i++) 'AAAAAAAAA$i'},
+    ]) {
+      expect(
+        () => IntegrityBaseline(iosTeamIdentifiers: teams).toMap(),
+        throwsFormatException,
+      );
+    }
+  });
+
+  group('checkLocation', () {
+    Future<IntegrityCheck> run(Object? reply) {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'checkLocation');
+        return reply;
+      });
+      return MobileHardeningKit().checkLocation();
+    }
+
+    Map<String, Object> wire(String id) => <String, Object>{
+      'id': id,
+      'outcome': 'observed',
+      'reason': 'mock_flag_set',
+      'evidence': <String, Object>{'checkedCount': 1},
+    };
+
+    test('decodes both platform IDs', () async {
+      for (final id in ['android.location.mock', 'ios.location.simulated']) {
+        final check = await run(wire(id));
+        expect(check.id, id);
+        expect(check.outcome, IntegrityCheckOutcome.observed);
+      }
+    });
+
+    test('rejects a missing value and a report check ID', () async {
+      await expectLater(run(null), throwsFormatException);
+      await expectLater(run(wire('android.debuggable')), throwsFormatException);
+    });
+  });
+
+  test('a report never accepts a location check', () {
+    final raw = reportMap('observed');
+    ((raw['checks']! as List<Object?>).last! as Map<Object?, Object?>)['id'] =
+        'android.location.mock';
+    expect(() => IntegrityReport.fromMap(raw), throwsFormatException);
+  });
 }

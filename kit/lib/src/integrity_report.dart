@@ -19,15 +19,27 @@ const Map<String, IntegrityCheckOutcome> _outcomeFromWire =
       'error': IntegrityCheckOutcome.error,
     };
 
-const Set<String> _checkIds = <String>{
+/// Check IDs of a report, in wire order. Both platforms send every ID.
+const Set<String> _reportCheckIds = <String>{
   'android.signer.matches_expected',
   'android.install_source.matches_expected',
   'android.native_libraries.match_expected',
   'ios.bundled_images.match_expected',
+  'android.debuggable',
+  'android.app.virtual_host',
+  'android.app.secondary_profile',
+  'ios.signing_identity.matches_expected',
+};
+
+/// Check IDs returned only by `MobileHardeningKit.checkLocation`.
+const Set<String> _locationCheckIds = <String>{
+  'android.location.mock',
+  'ios.location.simulated',
 };
 
 final RegExp _nativeLibraryPath = RegExp(r'^lib/[^/]+/lib(?:app|flutter)\.so$');
 final RegExp _sha256Digest = RegExp(r'^[0-9a-f]{64}$');
+final RegExp _teamIdentifier = RegExp(r'^[A-Z0-9]{10}$');
 final RegExp _installerPackage = RegExp(
   r'^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$',
 );
@@ -37,22 +49,28 @@ class IntegrityBaseline {
     this.androidInstallerPackages = const <String>{},
     this.androidNativeLibraryDigests = const <String, String>{},
     this.iosBundledImages = const <String>{},
+    this.iosTeamIdentifiers = const <String>{},
   });
 
   final Set<String> androidInstallerPackages;
   final Map<String, String> androidNativeLibraryDigests;
   final Set<String> iosBundledImages;
 
+  /// Apple team identifiers allowed to sign the app (10 characters each).
+  final Set<String> iosTeamIdentifiers;
+
   Map<String, Object?> toMap() {
     if (androidInstallerPackages.length > 16 ||
         androidNativeLibraryDigests.length > 16 ||
-        iosBundledImages.length > 256) {
+        iosBundledImages.length > 256 ||
+        iosTeamIdentifiers.length > 8) {
       throw const FormatException(
         'Integrity baseline exceeds collection limit',
       );
     }
     final installers = androidInstallerPackages.toList()..sort();
     final images = iosBundledImages.toList()..sort();
+    final teams = iosTeamIdentifiers.toList()..sort();
     final digests = <String, String>{};
     for (final entry in androidNativeLibraryDigests.entries) {
       final key = entry.key;
@@ -83,10 +101,16 @@ class IntegrityBaseline {
         throw FormatException('Invalid bundled image path: $image');
       }
     }
+    for (final team in teams) {
+      if (!_teamIdentifier.hasMatch(team)) {
+        throw const FormatException('Invalid iOS team identifier');
+      }
+    }
     return <String, Object?>{
       'androidInstallerPackages': List<String>.unmodifiable(installers),
       'androidNativeLibraryDigests': Map<String, String>.unmodifiable(digests),
       'iosBundledImages': List<String>.unmodifiable(images),
+      'iosTeamIdentifiers': List<String>.unmodifiable(teams),
     };
   }
 }
@@ -117,7 +141,7 @@ class IntegrityCheck {
     final reason = map['reason'];
     final evidence = map['evidence'];
     if (id is! String ||
-        !_checkIds.contains(id) ||
+        !(_reportCheckIds.contains(id) || _locationCheckIds.contains(id)) ||
         rawOutcome is! String ||
         reason is! String ||
         evidence is! Map) {
@@ -180,7 +204,7 @@ class IntegrityReport {
     if (rawSignals is! List ||
         rawChecks is! List ||
         rawSignals.length > 11 ||
-        rawChecks.length != 4) {
+        rawChecks.length != _reportCheckIds.length) {
       throw const FormatException('Malformed integrity report collections');
     }
     final signals = <HardeningSignal>[];
@@ -217,7 +241,7 @@ class IntegrityReport {
       final checkMap = <Object?, Object?>{};
       raw.forEach((key, value) => checkMap[key] = value);
       final check = IntegrityCheck.fromMap(checkMap);
-      final expectedId = _checkIds.elementAt(index);
+      final expectedId = _reportCheckIds.elementAt(index);
       if (check.id != expectedId) {
         throw FormatException('Invalid or duplicate check ID: ${check.id}');
       }

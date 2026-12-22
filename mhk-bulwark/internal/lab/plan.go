@@ -99,6 +99,17 @@ func (b Baseline) wireBaseline() (map[string]any, error) {
 		}
 		out["iosBundledImages"] = append([]string(nil), b.IOSBundledImages...)
 	}
+	if len(b.IOSTeamIdentifiers) > 0 {
+		if len(b.IOSTeamIdentifiers) > 8 {
+			return nil, errors.New("too many team identifiers in baseline")
+		}
+		for _, team := range b.IOSTeamIdentifiers {
+			if !teamIdentifierPattern.MatchString(team) {
+				return nil, errors.New("invalid team identifier in baseline")
+			}
+		}
+		out["iosTeamIdentifiers"] = append([]string(nil), b.IOSTeamIdentifiers...)
+	}
 	return out, nil
 }
 

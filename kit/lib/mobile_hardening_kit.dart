@@ -48,8 +48,6 @@ class MobileHardeningKit {
   /// Other enabled services may produce `accessibilityUnrecognized` signals.
   final Set<String> trustedAccessibilityPackages;
 
-  /// Returns observations in native detection order, at most one per type.
-
   /// Takes a foreground point-in-time assessment without changing either
   /// shared event stream. Baseline validation and copying happen before the
   /// platform call begins.
@@ -74,6 +72,32 @@ class MobileHardeningKit {
     return IntegrityReport.fromMap(raw);
   }
 
+  /// Reports whether a location the platform already holds is marked as mock.
+  ///
+  /// Opt-in and separate from [report] and [snapshot], which never read
+  /// location. Never requests permission, starts location updates, or returns
+  /// coordinates. On Android it inspects the last known fix of each provider and
+  /// is `unavailable` when the app has no location permission or no fix exists.
+  /// On iOS it is `unsupported` here: pass a `CLLocation` to the native core, or
+  /// read the simulated flag from the app's location plugin.
+  ///
+  /// Heuristic: a tool with root access can hide the mock flag, so
+  /// `notDetected` does not prove that a location is genuine.
+  Future<IntegrityCheck> checkLocation() async {
+    final raw = await _methods.invokeMapMethod<Object?, Object?>(
+      'checkLocation',
+    );
+    if (raw == null) {
+      throw const FormatException('Native location check returned no value');
+    }
+    final check = IntegrityCheck.fromMap(raw);
+    if (!check.id.contains('.location.')) {
+      throw FormatException('Unexpected location check ID: ${check.id}');
+    }
+    return check;
+  }
+
+  /// Returns observations in native detection order, at most one per type.
   /// Unsupported checks are omitted.
   Future<List<HardeningSignal>> snapshot() async {
     final values = await _methods.invokeListMethod<Object?>(
