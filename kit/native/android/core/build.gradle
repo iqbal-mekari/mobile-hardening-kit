@@ -29,6 +29,8 @@ android {
         unitTests {
             includeAndroidResources = true
             all {
+                // Robolectric keeps one sandbox per tested SDK level; the default test heap runs out.
+                maxHeapSize = "2g"
                 jacoco {
                     includeNoLocationClasses = true
                     excludes = ["jdk.internal.*"]

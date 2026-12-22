@@ -45,12 +45,16 @@ class MobileHardeningReportTest {
     val result = reportKit(FakePackageEvidence()).reportResult()
     assertEquals(listOf(
       "android.signer.matches_expected", "android.install_source.matches_expected",
-      "android.native_libraries.match_expected", "ios.bundled_images.match_expected"
+      "android.native_libraries.match_expected", "ios.bundled_images.match_expected",
+      "android.debuggable", "android.app.virtual_host", "android.app.secondary_profile",
+      "ios.signing_identity.matches_expected"
     ), result.checks.map { it.id })
     assertEquals(IntegrityCheckOutcome.NOT_CONFIGURED, result.checks[0].outcome)
     assertEquals(IntegrityCheckOutcome.NOT_CONFIGURED, result.checks[1].outcome)
     assertEquals(IntegrityCheckOutcome.NOT_CONFIGURED, result.checks[2].outcome)
     assertEquals(IntegrityCheckOutcome.UNSUPPORTED, result.checks[3].outcome)
+    assertEquals(IntegrityCheckOutcome.UNSUPPORTED, result.checks[7].outcome)
+    assertEquals("platform", result.checks[7].reason)
     assertTrue(result.observedAt.endsWith("Z"))
   }
 
@@ -194,6 +198,11 @@ class MobileHardeningReportTest {
     assertTrue(report.checks.take(3).all { it.outcome == IntegrityCheckOutcome.UNAVAILABLE })
     assertEquals("app_not_active", report.checks[0].reason)
     assertEquals(IntegrityCheckOutcome.UNSUPPORTED, report.checks[3].outcome)
+    assertTrue(report.checks.subList(4, 7).all {
+      it.outcome == IntegrityCheckOutcome.UNAVAILABLE && it.reason == "app_not_active"
+    })
+    assertEquals(IntegrityCheckOutcome.UNSUPPORTED, report.checks[7].outcome)
+    assertEquals(8, report.checks.size)
   }
   @Test fun backgroundingDuringHashPreventsAStaleForegroundAssessment() {
     var foregroundChecks = 0

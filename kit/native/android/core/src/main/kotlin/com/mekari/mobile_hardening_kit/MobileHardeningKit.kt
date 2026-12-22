@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.annotation.TargetApi
 import android.app.Activity
 import android.content.Context
+import android.location.Location
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Debug
@@ -24,11 +25,15 @@ class MobileHardeningKit internal constructor(
   private val monitorEnv: () -> MonitorEnv = MonitorEnv.Companion::system,
   private val packageEvidence: PackageEvidence = AndroidPackageEvidence(context),
   private val artifactAccess: (Context) -> InstalledArtifactAccess = ::ApkInstalledArtifactAccess,
-  private val reportForeground: (() -> Boolean)? = null
+  private val reportForeground: (() -> Boolean)? = null,
+  appEnvironment: AppEnvironment = AndroidAppEnvironment(context.applicationContext, files),
+  locationEvidence: LocationEvidence = AndroidLocationEvidence(context.applicationContext)
 ) : DisplayManager.DisplayListener {
   constructor(context: Context) : this(context, SystemFiles)
 
   private val context: Context = context.applicationContext
+  private val environmentChecks = AppEnvironmentChecks(appEnvironment)
+  private val locationCheck = LocationCheck(locationEvidence)
   private val displayManager =
     this.context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
   private var activity: Activity? = null
@@ -84,7 +89,11 @@ class MobileHardeningKit internal constructor(
           add(signerCheck(config))
           add(installerCheck(expected))
           add(libraryCheck(expected))
-          add(IntegrityCheck("ios.bundled_images.match_expected", IntegrityCheckOutcome.UNSUPPORTED, "platform"))
+          add(iosOnly("ios.bundled_images.match_expected"))
+          add(environmentChecks.debuggable())
+          add(environmentChecks.virtualHost())
+          add(environmentChecks.secondaryProfile())
+          add(iosOnly("ios.signing_identity.matches_expected"))
         }
         deliver(Result.success(IntegrityReport(observedAt, signals, checks)))
       } catch (e: Exception) {
@@ -113,8 +122,24 @@ class MobileHardeningKit internal constructor(
     IntegrityCheck("android.signer.matches_expected", IntegrityCheckOutcome.UNAVAILABLE, "app_not_active"),
     IntegrityCheck("android.install_source.matches_expected", IntegrityCheckOutcome.UNAVAILABLE, "app_not_active"),
     IntegrityCheck("android.native_libraries.match_expected", IntegrityCheckOutcome.UNAVAILABLE, "app_not_active"),
-    IntegrityCheck("ios.bundled_images.match_expected", IntegrityCheckOutcome.UNSUPPORTED, "platform")
+    iosOnly("ios.bundled_images.match_expected"),
+    IntegrityCheck(AppEnvironmentChecks.DEBUGGABLE_ID, IntegrityCheckOutcome.UNAVAILABLE, "app_not_active"),
+    IntegrityCheck(AppEnvironmentChecks.VIRTUAL_HOST_ID, IntegrityCheckOutcome.UNAVAILABLE, "app_not_active"),
+    IntegrityCheck(AppEnvironmentChecks.SECONDARY_PROFILE_ID, IntegrityCheckOutcome.UNAVAILABLE, "app_not_active"),
+    iosOnly("ios.signing_identity.matches_expected")
   )
+
+  private fun iosOnly(id: String) = IntegrityCheck(id, IntegrityCheckOutcome.UNSUPPORTED, "platform")
+
+  /**
+   * Opt-in: whether the last known fix of any provider is marked as mock. Never called by [snapshot], [report]
+   * or the monitor. Never requests permission, starts location updates, or returns coordinates; `unavailable`
+   * without a location permission granted to the host app. Safe to call off the main thread.
+   */
+  fun checkLocation(): IntegrityCheck = locationCheck.assessLastKnown()
+
+  /** Same check for a [location] the host already obtained. */
+  fun checkLocation(location: Location): IntegrityCheck = locationCheck.assess(location)
 
   private fun signerCheck(config: HardeningConfig): IntegrityCheck {
     val id = "android.signer.matches_expected"
