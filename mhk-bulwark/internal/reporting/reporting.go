@@ -35,6 +35,7 @@ type SARIFResult struct {
 	Level        string            `json:"level"`
 	Message      SARIFMessage      `json:"message"`
 	Fingerprints map[string]string `json:"fingerprints,omitempty"`
+	Properties   map[string]string `json:"properties,omitempty"`
 }
 type SARIFMessage struct {
 	Text string `json:"text"`
@@ -52,7 +53,7 @@ func ToSARIF(r model.Report) ([]byte, error) {
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
-	results := make([]SARIFResult, 0, len(r.Findings))
+	results := make([]SARIFResult, 0, len(r.Findings)+len(r.Protections))
 	for _, f := range r.Findings {
 		lvl := string(f.Severity)
 		if f.Severity == model.Critical || f.Severity == model.High {
@@ -63,6 +64,13 @@ func ToSARIF(r model.Report) ([]byte, error) {
 			lvl = "note"
 		}
 		results = append(results, SARIFResult{RuleID: f.CheckID, Level: lvl, Message: SARIFMessage{Text: f.Title + ": " + f.Description}, Fingerprints: map[string]string{"bulwark/v1": f.Fingerprint}})
+	}
+	for _, p := range r.Protections {
+		results = append(results, SARIFResult{
+			RuleID: p.ID, Level: "note",
+			Message:    SARIFMessage{Text: "Protection inventory, not a problem. " + p.Name + ": " + string(p.State) + ". " + p.Reason + ". " + p.Limitation},
+			Properties: map[string]string{"category": "protection", "state": string(p.State), "layer": p.Layer},
+		})
 	}
 	return json.MarshalIndent(SARIF{Version: "2.1.0", Schema: SARIFSchema, Runs: []SARIFRun{{Tool: SARIFTool{Driver: SARIFDriver{Name: "mhk-bulwark"}}, Results: results}}}, "", "  ")
 }
@@ -85,6 +93,19 @@ func Markdown(r model.Report) ([]byte, error) {
 			}
 			b.WriteByte('\n')
 		}
+	}
+	if len(r.Protections) > 0 {
+		b.WriteString("\n## Protections\n\nStatic evidence of protections in the artifact. \"unknown\" does not mean absent, and no entry was verified at runtime.\n")
+	}
+	for _, p := range r.Protections {
+		fmt.Fprintf(&b, "\n### %s: %s\n\n%s\n", html.EscapeString(p.Name), html.EscapeString(string(p.State)), html.EscapeString(p.Reason))
+		for _, e := range p.Evidence {
+			fmt.Fprintf(&b, "\n- Evidence (%s): %s", html.EscapeString(e.Kind), html.EscapeString(e.Detail))
+			if e.Location != "" {
+				fmt.Fprintf(&b, " at `%s`", html.EscapeString(e.Location))
+			}
+		}
+		fmt.Fprintf(&b, "\n- Limitation: %s\n", html.EscapeString(p.Limitation))
 	}
 	if len(r.Limitations) > 0 {
 		b.WriteString("\n## Limitations\n")
@@ -115,6 +136,19 @@ func safeReport(r model.Report) model.Report {
 			f.Evidence[j].Source = redactText(f.Evidence[j].Source)
 			f.Evidence[j].Detail = redactText(f.Evidence[j].Detail)
 			f.Evidence[j].Location = redactText(f.Evidence[j].Location)
+		}
+	}
+	r.Protections = append([]model.Protection(nil), r.Protections...)
+	for i := range r.Protections {
+		p := &r.Protections[i]
+		p.Name = redactText(p.Name)
+		p.Reason = redactText(p.Reason)
+		p.Limitation = redactText(p.Limitation)
+		p.Evidence = append([]model.Evidence{}, p.Evidence...)
+		for j := range p.Evidence {
+			p.Evidence[j].Source = redactText(p.Evidence[j].Source)
+			p.Evidence[j].Detail = redactText(p.Evidence[j].Detail)
+			p.Evidence[j].Location = redactText(p.Evidence[j].Location)
 		}
 	}
 	for i := range r.Limitations {

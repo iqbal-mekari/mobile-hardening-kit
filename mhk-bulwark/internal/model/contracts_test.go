@@ -228,3 +228,39 @@ func TestLabEvidenceReportPerformanceBoundsAndActionScope(t *testing.T) {
 		t.Fatal("accepted report performance on snapshot evidence")
 	}
 }
+
+func TestReportValidatesProtections(t *testing.T) {
+	valid := func() Protection {
+		return Protection{ID: "android.protection.keystore", Name: "Android Keystore", State: ProtectionPresent, Reason: "referenced", Layer: "dex", Owner: "app", Limitation: "static only", Evidence: []Evidence{{Kind: "dex_string", Detail: "x"}}, References: []string{"MASTG-KNOW-0043"}}
+	}
+	report := func(p ...Protection) Report {
+		return Report{Schema: ReportSchema, ID: "report-1", Operation: Detect, Outcome: Unavailable, Protections: p, GeneratedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	}
+	if err := report(valid()).Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := report(valid(), valid()).Validate(); err == nil {
+		t.Fatal("duplicate protection accepted")
+	}
+	if err := report(make([]Protection, 65)...).Validate(); err == nil {
+		t.Fatal("unbounded protections accepted")
+	}
+	for name, mutate := range map[string]func(*Protection){
+		"claims absence":      func(p *Protection) { p.State = "missing" },
+		"claims verification": func(p *Protection) { p.State = "verified" },
+		"no reason":           func(p *Protection) { p.State, p.Reason = ProtectionUnknown, "" },
+		"no limitation":       func(p *Protection) { p.Limitation = "" },
+		"no evidence":         func(p *Protection) { p.Evidence = nil },
+		"unknown layer":       func(p *Protection) { p.Layer = "kernel" },
+		"unknown owner":       func(p *Protection) { p.Owner = "someone" },
+		"bad reference":       func(p *Protection) { p.References = []string{"https://example.com"} },
+		"too much evidence":   func(p *Protection) { p.Evidence = make([]Evidence, 33) },
+		"long evidence":       func(p *Protection) { p.Evidence[0].Detail = strings.Repeat("x", 4097) },
+	} {
+		p := valid()
+		mutate(&p)
+		if err := report(p).Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

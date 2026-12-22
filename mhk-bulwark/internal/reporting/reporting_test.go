@@ -107,3 +107,56 @@ func TestSafeFilenameRemovesPathsAndUnsafeCharacters(t *testing.T) {
 		t.Fatal("empty filename has no safe fallback")
 	}
 }
+
+func TestProtectionsAreExportedAsRedactedNotes(t *testing.T) {
+	r := fixtureReport()
+	r.Findings = nil
+	r.Protections = []model.Protection{{
+		ID: "android.protection.root_checks", Name: "Root checks", State: model.ProtectionPresent, Reason: "a library is in the artifact",
+		Layer: "dex", Owner: "third_party", Limitation: "Presence does not show that a check runs.",
+		Evidence: []model.Evidence{{Kind: "dex_string", Source: "dex", Detail: "token=secondsecretXYZ", Location: "classes.dex"}},
+	}}
+	j, err := JSON(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := ToSARIF(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Markdown(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range [][]byte{j, s, m} {
+		if strings.Contains(string(b), "secondsecretXYZ") {
+			t.Fatal("raw secret leaked")
+		}
+	}
+	if r.Protections[0].Evidence[0].Detail != "token=secondsecretXYZ" {
+		t.Fatal("export changed the caller's evidence")
+	}
+	var doc SARIF
+	if err := json.Unmarshal(s, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if results := doc.Runs[0].Results; len(results) != 1 || results[0].Level != "note" || results[0].Properties["category"] != "protection" || !strings.Contains(results[0].Message.Text, "not a problem") {
+		t.Fatalf("SARIF results = %+v", results)
+	}
+	if !strings.Contains(string(m), "## Protections") || !strings.Contains(string(m), "No findings reported") {
+		t.Fatalf("markdown = %s", m)
+	}
+	if got := ClassifyExit(r, Policy{FailSeverities: []model.Severity{model.Info, model.Low}}, 0); !got.Passed {
+		t.Fatalf("protections affected the policy: %+v", got)
+	}
+}
+
+func TestReportWithoutProtectionsKeepsItsShape(t *testing.T) {
+	j, err := JSON(fixtureReport())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(j), "protections") {
+		t.Fatal("an empty inventory was serialized")
+	}
+}

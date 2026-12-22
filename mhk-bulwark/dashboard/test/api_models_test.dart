@@ -346,6 +346,10 @@ void main() {
       'operation': 'detect',
       'outcome': 'observed',
       'checks': [],
+      // Newer services add this field; the dashboard does not consume it.
+      'protections': [
+        {'id': 'android.protection.keystore', 'state': 'present'},
+      ],
       'findings': [
         {
           'id': 'finding-1',

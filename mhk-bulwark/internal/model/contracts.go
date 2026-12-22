@@ -83,6 +83,7 @@ var (
 	checkIDs             = map[string]bool{"android.signer.matches_expected": true, "android.install_source.matches_expected": true, "android.native_libraries.match_expected": true, "ios.bundled_images.match_expected": true, "android.debuggable": true, "android.app.virtual_host": true, "android.app.secondary_profile": true, "ios.signing_identity.matches_expected": true}
 	sessionNoncePattern  = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	appIDPattern         = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`)
+	referencePattern     = regexp.MustCompile(`^MAS[A-Z]{1,5}-[A-Z0-9-]{1,40}$`)
 	operatorLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$`)
 	signalNames          = map[string]bool{"root": true, "jailbreak": true, "instrumentation": true, "debuggerAttach": true, "signatureMismatch": true, "emulator": true, "accessibilityUnrecognized": true, "devModeEnabled": true, "screenCaptureActive": true, "screenshotTaken": true, "externalDisplay": true}
 )
@@ -323,12 +324,64 @@ type Report struct {
 	Outcome     Outcome          `json:"outcome"`
 	Checks      []Check          `json:"checks"`
 	Findings    []Finding        `json:"findings"`
+	Protections []Protection     `json:"protections,omitempty"`
 	Limitations []string         `json:"limitations"`
 	GeneratedAt time.Time        `json:"generated_at"`
 }
 
+// ProtectionState describes static evidence only. There is deliberately no
+// "missing" or "verified" state: static analysis cannot establish either.
+type ProtectionState string
+
+const (
+	ProtectionPresent    ProtectionState = "present"
+	ProtectionConfigured ProtectionState = "configured"
+	ProtectionUnknown    ProtectionState = "unknown"
+)
+
+// Protection is one entry of the inventory of protections an artifact ships.
+// It is not a finding and never affects the report outcome or policy.
+type Protection struct {
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	State      ProtectionState `json:"state"`
+	Reason     string          `json:"reason"`
+	Layer      string          `json:"layer"`
+	Owner      string          `json:"owner,omitempty"`
+	Evidence   []Evidence      `json:"evidence"`
+	Limitation string          `json:"limitation"`
+	References []string        `json:"references,omitempty"`
+}
+
+func (p Protection) validate() error {
+	if !validID(p.ID) || p.Name == "" || len(p.Name) > 256 || p.Reason == "" || len(p.Reason) > 2048 || p.Limitation == "" || len(p.Limitation) > 2048 || len(p.Evidence) > 32 || len(p.References) > 8 {
+		return fmt.Errorf("invalid protection %q", p.ID)
+	}
+	if !oneOf(string(p.State), string(ProtectionPresent), string(ProtectionConfigured), string(ProtectionUnknown)) || !oneOf(p.Layer, "dex", "native", "dart", "manifest", "resource") || !oneOf(p.Owner, "", "app", "third_party", "unknown") {
+		return fmt.Errorf("invalid protection classification %q", p.ID)
+	}
+	if p.State != ProtectionUnknown && len(p.Evidence) == 0 {
+		return fmt.Errorf("protection %q lacks evidence", p.ID)
+	}
+	for _, e := range p.Evidence {
+		if !validEvidence(e) {
+			return errors.New("invalid evidence bounds")
+		}
+	}
+	for _, r := range p.References {
+		if !referencePattern.MatchString(r) {
+			return fmt.Errorf("invalid protection reference %q", p.ID)
+		}
+	}
+	return nil
+}
+
+func validEvidence(e Evidence) bool {
+	return len(e.Kind) <= 128 && len(e.Source) <= 256 && len(e.Detail) <= 4096 && len(e.Location) <= 1024
+}
+
 func (r Report) Validate() error {
-	if r.Schema != ReportSchema || !validID(r.ID) || !validOutcome(r.Outcome) || !validUTC(r.GeneratedAt) || len(r.Checks) > 256 || len(r.Findings) > 256 || len(r.Limitations) > 128 {
+	if r.Schema != ReportSchema || !validID(r.ID) || !validOutcome(r.Outcome) || !validUTC(r.GeneratedAt) || len(r.Checks) > 256 || len(r.Findings) > 256 || len(r.Protections) > 64 || len(r.Limitations) > 128 {
 		return errors.New("invalid report header or bounds")
 	}
 	if r.Operation != Detect && r.Operation != Decompile && r.Operation != Simulate && r.Operation != Diff {
@@ -344,7 +397,7 @@ func (r Report) Validate() error {
 		}
 		seen[c.ID] = true
 		for _, e := range c.Evidence {
-			if len(e.Kind) > 128 || len(e.Source) > 256 || len(e.Detail) > 4096 || len(e.Location) > 1024 {
+			if !validEvidence(e) {
 				return errors.New("invalid evidence bounds")
 			}
 		}
@@ -352,6 +405,16 @@ func (r Report) Validate() error {
 	for _, f := range r.Findings {
 		if !validID(f.ID) || !validID(f.CheckID) || !seen[f.CheckID] || !oneOf(string(f.Severity), "info", "low", "medium", "high", "critical") || !oneOf(string(f.Confidence), "low", "medium", "high") || len(f.Title) == 0 || len(f.Title) > 512 || len(f.Description) > 4096 || len(f.Fingerprint) == 0 || len(f.Fingerprint) > 256 || len(f.Evidence) > 64 {
 			return fmt.Errorf("invalid finding %q", f.ID)
+		}
+	}
+	protections := map[string]bool{}
+	for _, p := range r.Protections {
+		if protections[p.ID] {
+			return fmt.Errorf("duplicate protection %q", p.ID)
+		}
+		protections[p.ID] = true
+		if err := p.validate(); err != nil {
+			return err
 		}
 	}
 	for _, limitation := range r.Limitations {
