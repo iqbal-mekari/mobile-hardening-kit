@@ -44,7 +44,10 @@ func FuzzValidateZipMembers(f *testing.F) {
 					t.Fatalf("accepted unsafe path component in %q", p)
 				}
 			}
-			key := strings.ToLower(p)
+			if m.stored != "" && !strings.HasPrefix(p, "res/") {
+				t.Fatalf("stored %q under another name", p)
+			}
+			key := strings.ToLower(m.diskPath())
 			if _, ok := seen[key]; ok {
 				t.Fatalf("accepted case-fold duplicate %q", p)
 			}

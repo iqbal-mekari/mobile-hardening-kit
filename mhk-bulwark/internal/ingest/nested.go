@@ -181,7 +181,7 @@ func materializeSelectedResources(ctx context.Context, scratch, containerPath, c
 		}
 		budget.files++
 		budget.bytes += m.size
-		rel := prefix + "/" + m.name
+		rel := prefix + "/" + m.diskPath()
 		diskPath := filepath.FromSlash(rel)
 		if err := root.MkdirAll(filepath.Dir(diskPath), 0700); err != nil {
 			return err

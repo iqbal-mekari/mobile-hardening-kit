@@ -37,7 +37,8 @@ jobs:
 
   bulwark:
     name: Bulwark dashboard and Go CLI
-    runs-on: ubuntu-latest
+    # The pinned analysis tools support macOS only.
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

@@ -190,12 +190,16 @@ func Analyze(ctx context.Context, req Request) (Result, error) {
 		inv.TargetSDK = req.Inspection.Android.TargetSDK
 	}
 	fileIndex := make(map[string]ingest.File, len(req.Inspection.Files))
+	extractedPaths := make(map[string]string, len(req.Inspection.Files))
 	for _, f := range req.Inspection.Files {
-		path := filepath.ToSlash(strings.ReplaceAll(f.Path, "\\", "/"))
-		if _, exists := fileIndex[path]; exists {
-			return out, fmt.Errorf("duplicate inspected file path %s", path)
+		f.Path = filepath.ToSlash(strings.ReplaceAll(f.Path, "\\", "/"))
+		stored := filepath.ToSlash(strings.ReplaceAll(f.ExtractedPath(), "\\", "/"))
+		_, sameName := extractedPaths[f.Path]
+		if _, exists := fileIndex[stored]; exists || sameName {
+			return out, fmt.Errorf("duplicate inspected file path %s", f.Path)
 		}
-		fileIndex[path] = f
+		fileIndex[stored] = f
+		extractedPaths[f.Path] = stored
 	}
 	nestedIndex := make(map[string]ingest.NestedFile, len(req.Inspection.NestedFiles))
 	for _, f := range req.Inspection.NestedFiles {
@@ -348,12 +352,15 @@ func Analyze(ctx context.Context, req Request) (Result, error) {
 			}
 			return nil
 		}
+		meta, ok := fileIndex[rel]
+		if ok {
+			rel = meta.Path
+		}
 		if st.Size() > 16<<20 {
 			inventoryComplete = false
 			inv.Limitations = append(inv.Limitations, "file exceeds bounded analysis size: "+rel)
 			return nil
 		}
-		meta, ok := fileIndex[rel]
 		if !ok {
 			inventoryComplete = false
 			inv.Limitations = append(inv.Limitations, "ingest metadata missing for "+rel)
@@ -493,7 +500,7 @@ func Analyze(ctx context.Context, req Request) (Result, error) {
 				}
 				continue
 			}
-			resourcePath := filepath.Join(req.Root, filepath.FromSlash(file.Path))
+			resourcePath := filepath.Join(req.Root, filepath.FromSlash(extractedPaths[file.Path]))
 			resource, err := os.ReadFile(resourcePath)
 			if err != nil {
 				inv.Limitations = append(inv.Limitations, "referenced network-security-config resource unavailable")

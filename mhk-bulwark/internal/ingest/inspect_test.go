@@ -60,6 +60,64 @@ func TestRejectsCaseFoldDuplicate(t *testing.T) {
 		t.Fatalf("got %v", e)
 	}
 }
+func TestResourceCaseTwinsAreExtractedApart(t *testing.T) {
+	files := map[string]string{
+		"res/9N.xml": "upper", "res/9n.xml": "lower",
+		"res/Ab/one.xml": "one", "res/ab/two.xml": "two",
+	}
+	content := map[string][]byte{}
+	for name, body := range files {
+		content[name] = []byte(body)
+	}
+	zr, err := zip.OpenReader(makeZip(t, content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	members, err := validateZip(zr.File)
+	if err != nil || len(members) != len(files) {
+		t.Fatalf("members = %d, %v", len(members), err)
+	}
+	scratch := t.TempDir()
+	if err := extractValidated(members, scratch); err != nil {
+		t.Fatal(err)
+	}
+	twins := 0
+	for _, m := range members {
+		if m.stored != "" {
+			twins++
+		}
+		got, err := os.ReadFile(filepath.Join(scratch, filepath.FromSlash(m.diskPath())))
+		if err != nil || string(got) != files[m.name] {
+			t.Errorf("%s holds %q, %v", m.name, got, err)
+		}
+	}
+	if twins != 2 {
+		t.Errorf("%d members stored apart, want 2", twins)
+	}
+}
+
+func TestOtherDuplicatesStayRejected(t *testing.T) {
+	for _, names := range [][]string{
+		{"res/a.xml", "res/a.xml"},
+		{"res/a.xml", "res/A.xml", "res/A.xml"},
+		{"res/a.xml", "res//a.xml"},
+		{"res/a.xml", "Res/a.xml"},
+		{"Res/a.xml", "res/a.xml"},
+		{"classes.dex", "Classes.dex"},
+		{"lib/arm64-v8a/libapp.so", "lib/arm64-v8a/libApp.so"},
+		{"assets/a", "assets/A"},
+	} {
+		var files []*zip.File
+		for _, name := range names {
+			files = append(files, &zip.File{FileHeader: zip.FileHeader{Name: name}})
+		}
+		if _, err := validateZip(files); err == nil || !strings.Contains(err.Error(), "duplicate") {
+			t.Errorf("%q gave %v", names, err)
+		}
+	}
+}
+
 func TestRequiredToolIsStructured(t *testing.T) {
 	p := makeZip(t, map[string][]byte{"AndroidManifest.xml": []byte("x")})
 	_, e := testInspector(t).Inspect(context.Background(), p)

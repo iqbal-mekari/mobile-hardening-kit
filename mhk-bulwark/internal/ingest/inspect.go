@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -76,7 +77,18 @@ type File struct {
 	Path   string
 	Size   int64
 	SHA256 string
+	// StoredPath is where the file was extracted when that is not Path.
+	StoredPath string `json:",omitempty"`
 }
+
+// ExtractedPath is the file's location below the extraction directory.
+func (f File) ExtractedPath() string {
+	if f.StoredPath != "" {
+		return f.StoredPath
+	}
+	return f.Path
+}
+
 type NestedFile struct {
 	EntryID, RelativeExtractedPath string
 	ContainerPath, ContainerSHA256 string
@@ -150,6 +162,15 @@ type member struct {
 	name string
 	file *zip.File
 	size int64
+	// stored replaces name on disk for a case twin, otherwise it is empty.
+	stored string
+}
+
+func (m member) diskPath() string {
+	if m.stored != "" {
+		return m.stored
+	}
+	return m.name
 }
 
 func (i Inspector) Inspect(ctx context.Context, inputPath string) (Inspection, error) {
@@ -247,7 +268,7 @@ func (i Inspector) Inspect(ctx context.Context, inputPath string) (Inspection, e
 		}
 		if kind != "apks" && kind != "xapk" {
 			sum := sha256.Sum256(b)
-			out.Files = append(out.Files, File{m.name, int64(len(b)), hex.EncodeToString(sum[:])})
+			out.Files = append(out.Files, File{Path: m.name, Size: int64(len(b)), SHA256: hex.EncodeToString(sum[:]), StoredPath: m.stored})
 		}
 		if kind == "ipa" && isMachO(b) {
 			ci, e := inspectMachO(m.name, b)
@@ -308,11 +329,17 @@ func (i Inspector) Inspect(ctx context.Context, inputPath string) (Inspection, e
 	sort.Slice(out.Files, func(a, b int) bool { return out.Files[a].Path < out.Files[b].Path })
 	return out, nil
 }
+
+// validateZip rejects unsafe archives. Names that differ only in case would
+// share one file on a case-insensitive disk. Resource shortening produces such
+// names under res/, so there the later twin gets its own path on disk.
 func validateZip(fs []*zip.File) ([]member, error) {
 	if len(fs) > MaxFiles {
 		return nil, errors.New("archive file count exceeds limit")
 	}
-	seen := map[string]string{}
+	seen := map[string]string{} // case-folded name to first spelling
+	dirs := map[string]string{} // the same for parent directories
+	exact := map[string]bool{}
 	out := make([]member, 0, len(fs))
 	var total int64
 	for _, f := range fs {
@@ -335,10 +362,23 @@ func validateZip(fs []*zip.File) ([]member, error) {
 			return nil, errors.New("unsafe archive path")
 		}
 		key := strings.ToLower(n)
+		resource := strings.HasPrefix(n, "res/")
+		stored := ""
 		if prev, ok := seen[key]; ok {
-			return nil, fmt.Errorf("duplicate/case-colliding archive member %q and %q", prev, n)
+			if exact[n] || !resource || !strings.HasPrefix(prev, "res/") {
+				return nil, fmt.Errorf("duplicate/case-colliding archive member %q and %q", prev, n)
+			}
+			stored = twinPath(n)
+		} else {
+			seen[key] = n
 		}
-		seen[key] = n
+		exact[n] = true
+		dir := path.Dir(n)
+		if prev, ok := dirs[strings.ToLower(dir)]; !ok {
+			dirs[strings.ToLower(dir)] = dir
+		} else if prev != dir && resource {
+			stored = twinPath(n)
+		}
 		mode := f.Mode()
 		if mode&os.ModeSymlink != 0 || mode&os.ModeType != 0 && !mode.IsDir() && !mode.IsRegular() {
 			return nil, errors.New("archive contains link or special file")
@@ -351,11 +391,17 @@ func validateZip(fs []*zip.File) ([]member, error) {
 			return nil, errors.New("expanded artifact exceeds byte limit")
 		}
 		if !mode.IsDir() {
-			out = append(out, member{n, f, int64(f.UncompressedSize64)})
+			out = append(out, member{n, f, int64(f.UncompressedSize64), stored})
 		}
 	}
 	return out, nil
 }
+
+func twinPath(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return ".case-twins/" + hex.EncodeToString(sum[:])
+}
+
 func hasWindowsDrivePrefix(path string) bool {
 	return len(path) >= 2 &&
 		((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
@@ -1386,7 +1432,7 @@ func extractValidated(ms []member, scratch string) error {
 		}
 	}
 	for _, m := range ms {
-		rel := filepath.FromSlash(m.name)
+		rel := filepath.FromSlash(m.diskPath())
 		if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			rollback()
 			return errors.New("member escapes scratch directory")
@@ -1562,7 +1608,7 @@ func (i Inspector) inspectDirectory(ctx context.Context, root string) (Inspectio
 		}
 		h := sha256.Sum256(b)
 		rel = filepath.ToSlash(rel)
-		out.Files = append(out.Files, File{rel, int64(len(b)), hex.EncodeToString(h[:])})
+		out.Files = append(out.Files, File{Path: rel, Size: int64(len(b)), SHA256: hex.EncodeToString(h[:])})
 		if isMachO(b) {
 			ci, e := inspectMachO(rel, b)
 			if e != nil {

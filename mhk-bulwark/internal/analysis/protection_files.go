@@ -55,13 +55,16 @@ func (p *packageFiles) read(name string, limit int64) ([]byte, error) {
 // opened.
 func openPackages(ctx context.Context, req Request, root *os.Root) ([]*packageFiles, int, error) {
 	if len(req.Inspection.SelectedAPKs) == 0 {
+		extracted := make(map[string]string, len(req.Inspection.Files))
 		p := &packageFiles{
 			bundle: req.Inspection.Kind == "aab",
-			open:   func(name string) (io.ReadCloser, error) { return root.Open(filepath.FromSlash(name)) },
+			open:   func(name string) (io.ReadCloser, error) { return root.Open(filepath.FromSlash(extracted[name])) },
 			close:  func() error { return nil },
 		}
 		for _, f := range req.Inspection.Files {
-			p.names = append(p.names, strings.ReplaceAll(f.Path, "\\", "/"))
+			name := strings.ReplaceAll(f.Path, "\\", "/")
+			extracted[name] = f.ExtractedPath()
+			p.names = append(p.names, name)
 		}
 		sort.Strings(p.names)
 		return []*packageFiles{p}, 0, nil
