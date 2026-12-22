@@ -45,6 +45,14 @@ class IntegrityReportTest {
       androidNativeLibraryDigests = mapOf("lib/arm64-v8a/libflutter.so" to colonDigest)
     ).validated().androidNativeLibraryDigests.values.single())
   }
+  @Test fun teamIdentifiersAreValidated() {
+    val teams = (0..7).map { "AAAAAAAAA$it" }.toSet()
+    assertEquals(teams, IntegrityBaseline(iosTeamIdentifiers = teams).validated().iosTeamIdentifiers)
+    assertRejected { IntegrityBaseline(iosTeamIdentifiers = teams + "AAAAAAAAA8").validated() }
+    for (invalid in listOf("", "aaaaaaaaaa", "AAAAAAAAA", "AAAAAAAAAAA", "AAAAAAAAAA\n")) {
+      assertRejected { IntegrityBaseline(iosTeamIdentifiers = setOf(invalid)).validated() }
+    }
+  }
   @Test fun baselineExactCollectionLimitsAreAccepted() {
     val libraries = (1..16).associate { index ->
       "lib/abi$index/libflutter.so" to "ab".repeat(32)

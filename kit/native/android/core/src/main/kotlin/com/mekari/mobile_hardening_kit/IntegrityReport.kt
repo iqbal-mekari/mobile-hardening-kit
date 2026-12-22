@@ -6,7 +6,9 @@ import java.util.Locale
 data class IntegrityBaseline(
   val androidInstallerPackages: Set<String> = emptySet(),
   val androidNativeLibraryDigests: Map<String, String> = emptyMap(),
-  val iosBundledImages: Set<String> = emptySet()
+  val iosBundledImages: Set<String> = emptySet(),
+  /** Accepted for parity with the other platforms; Android has no check that uses it. */
+  val iosTeamIdentifiers: Set<String> = emptySet()
 ) {
   internal fun validated(): IntegrityBaseline {
     require(androidInstallerPackages.size <= 16 && androidInstallerPackages.all { PACKAGE_NAME.matches(it) })
@@ -21,12 +23,17 @@ data class IntegrityBaseline(
       it.length <= 512 && it.isNotEmpty() && !it.startsWith('/') && '\\' !in it &&
         it.split('/').none { part -> part.isEmpty() || part == ".." || part == "." }
     })
-    return IntegrityBaseline(androidInstallerPackages.toSortedSet(), libraries.toSortedMap(), iosBundledImages.toSortedSet())
+    require(iosTeamIdentifiers.size <= 8 && iosTeamIdentifiers.all { TEAM_IDENTIFIER.matches(it) })
+    return IntegrityBaseline(
+      androidInstallerPackages.toSortedSet(), libraries.toSortedMap(), iosBundledImages.toSortedSet(),
+      iosTeamIdentifiers.toSortedSet()
+    )
   }
 
   companion object {
     private val PACKAGE_NAME = Regex("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+")
     private val LIBRARY_ID = Regex("lib/[A-Za-z0-9_-]+/lib(app|flutter)\\.so")
+    private val TEAM_IDENTIFIER = Regex("[A-Z0-9]{10}")
     private val SHA256 = Regex("[0-9a-fA-F]{64}")
   }
 }

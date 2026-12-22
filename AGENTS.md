@@ -32,9 +32,9 @@ Run kit package commands from `kit/`; Flutter example commands from `example/flu
 ```sh
 (cd kit && flutter pub get && flutter analyze --fatal-infos && flutter test)
 (cd example/flutter && flutter pub get && flutter analyze --fatal-infos && flutter test)
-(cd example/flutter && flutter run)                 # requires a connected device/simulator
-(cd example/flutter && flutter build apk --debug)
-(cd example/flutter && flutter build apk --release)
+(cd example/flutter && flutter run)                 # requires a connected device/simulator; add --flavor standard on Android
+(cd example/flutter && flutter build apk --debug --flavor standard)
+(cd example/flutter && flutter build apk --release --flavor standard)
 ```
 
 Lint, test, and coverage per platform (all run in CI on every pull request):
@@ -45,7 +45,7 @@ dart format --output=none --set-exit-if-changed kit/lib kit/test example/flutter
 (cd kit && flutter test --coverage) && python3 tool/check_lcov.py kit/coverage/lcov.info 95
 
 (cd kit/native/android && ./gradlew :core:lintDebug :core:testDebugUnitTest :core:coverageVerification)
-# Android Flutter adapter (run after `flutter build apk --debug` in example/flutter)
+# Android Flutter adapter (run after `flutter build apk --debug --flavor standard` in example/flutter)
 (cd example/flutter/android && ./gradlew :mobile_hardening_kit:lintDebug :mobile_hardening_kit:testDebugUnitTest :mobile_hardening_kit:coverageVerification)
 
 xcrun swift-format lint --strict --recursive Package.swift kit/ios/Classes kit/ios/Tests example/ios/MobileHardeningKitSample example/flutter/ios/RunnerTests example/flutter/ios/Runner/AppDelegate.swift

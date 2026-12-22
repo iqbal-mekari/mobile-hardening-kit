@@ -115,6 +115,49 @@ func XML(root *axml.Node, utf8 bool) []byte {
 	return chunk(0x0003, 8, append(p.encode(utf8), body...))
 }
 
+func field(number uint64, body []byte) []byte {
+	return append(binary.AppendUvarint(binary.AppendUvarint(nil, number<<3|2), uint64(len(body))), body...)
+}
+
+// ProtoXML encodes a tree the way app bundles store it.
+func ProtoXML(root *axml.Node) []byte {
+	element := field(3, []byte(root.Name))
+	attribute := func(namespace, name, value string) {
+		body := append(field(2, []byte(name)), field(3, []byte(value))...)
+		if namespace != "" {
+			body = append(field(1, []byte(namespace)), body...)
+		}
+		element = append(element, field(4, body)...)
+	}
+	for name, value := range root.Attrs {
+		attribute("", name, value)
+	}
+	for name, value := range root.AndroidAttrs {
+		attribute("http://schemas.android.com/apk/res/android", name, value)
+	}
+	if root.Text != "" {
+		element = append(element, field(5, field(2, []byte(root.Text)))...)
+	}
+	for _, c := range root.Children {
+		element = append(element, field(5, ProtoXML(c))...)
+	}
+	return field(1, element)
+}
+
+// ProtoTable builds a resources.pb that maps an xml resource to each path in
+// its own configuration. The path "@" stands for a reference.
+func ProtoTable(name string, paths ...string) []byte {
+	entry := field(2, []byte(name))
+	for _, path := range paths {
+		item := field(5, append(field(1, []byte(path)), 0x10, 3))
+		if path == "@" {
+			item = field(1, field(3, []byte("xml/other")))
+		}
+		entry = append(entry, field(6, append(field(1, nil), field(2, field(4, item))...))...)
+	}
+	return field(2, field(3, append(field(2, []byte("xml")), field(3, entry)...)))
+}
+
 // Entry layouts that Table can write.
 const (
 	Dense = iota

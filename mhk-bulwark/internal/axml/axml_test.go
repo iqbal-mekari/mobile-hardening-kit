@@ -27,6 +27,39 @@ func TestParseCompiledXML(t *testing.T) {
 	}
 }
 
+func TestParseProtoXML(t *testing.T) {
+	doc := axmltest.ProtoXML(tree())
+	got, err := axml.ParseProto(doc)
+	if err != nil || !reflect.DeepEqual(got, tree()) {
+		t.Fatalf("tree = %+v, %v", got, err)
+	}
+	for n := range doc {
+		if _, err := axml.ParseProto(doc[:n]); err == nil {
+			t.Fatalf("accepted XML truncated to %d bytes", n)
+		}
+	}
+	deep := &axml.Node{Name: "a"}
+	for range 64 {
+		deep = &axml.Node{Name: "a", Children: []*axml.Node{deep}}
+	}
+	if _, err := axml.ParseProto(axmltest.ProtoXML(deep)); err == nil {
+		t.Fatal("accepted a tree over the depth limit")
+	}
+}
+
+func TestProtoFilePaths(t *testing.T) {
+	got, unresolved, err := axml.ProtoFilePaths(axmltest.ProtoTable("net", "res/a.xml", "res/b.xml", "res/a.xml"), "xml", "net")
+	if err != nil || unresolved || !reflect.DeepEqual(got, []string{"res/a.xml", "res/b.xml"}) {
+		t.Fatalf("paths = %q, %v, %v", got, unresolved, err)
+	}
+	if got, unresolved, err = axml.ProtoFilePaths(axmltest.ProtoTable("net", "res/a.xml", "@"), "xml", "net"); err != nil || !unresolved || len(got) != 1 {
+		t.Fatalf("reference gave %q, %v, %v", got, unresolved, err)
+	}
+	if got, unresolved, err = axml.ProtoFilePaths(axmltest.ProtoTable("net", "res/a.xml"), "xml", "other"); err != nil || unresolved || len(got) != 0 {
+		t.Fatalf("other name gave %q, %v, %v", got, unresolved, err)
+	}
+}
+
 func TestAttributesKeepNamespacesApart(t *testing.T) {
 	got, err := axml.Parse([]byte(`<a xmlns:android="http://schemas.android.com/apk/res/android" xmlns:x="http://example.com/x" x:v="foreign" v="own" android:v="platform"/>`))
 	if err != nil || got.Attrs["v"] != "own" || got.AndroidAttrs["v"] != "platform" {
@@ -103,6 +136,20 @@ func FuzzParse(f *testing.F) {
 		if n, err := axml.Parse(data); err == nil && n == nil {
 			t.Fatal("no tree and no error")
 		}
+	})
+}
+
+func FuzzProto(f *testing.F) {
+	f.Add(axmltest.ProtoXML(tree()))
+	f.Add(axmltest.ProtoTable("net", "res/a.xml", "@"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 64<<10 {
+			t.Skip()
+		}
+		if n, err := axml.ParseProto(data); err == nil && n == nil {
+			t.Fatal("no tree and no error")
+		}
+		_, _, _ = axml.ProtoFilePaths(data, "xml", "net")
 	})
 }
 

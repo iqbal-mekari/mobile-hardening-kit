@@ -63,7 +63,11 @@ func inspectNetworkPinning(req Request, inv *Inventory, packages []*packageFiles
 			if err != nil {
 				return unknownPinning("the referenced network security config could not be read")
 			}
-			root, err := axml.Parse(data)
+			parse := axml.Parse
+			if p.bundle {
+				parse = axml.ParseProto
+			}
+			root, err := parse(data)
 			if err != nil || root.Name != "network-security-config" {
 				return unknownPinning("the referenced network security config could not be decoded")
 			}
@@ -156,6 +160,20 @@ func networkConfigPaths(p *packageFiles, reference string) (paths []string, unre
 		return paths, unresolved
 	}
 	name := strings.TrimPrefix(reference, "@xml/")
+	if table := "base/resources.pb"; p.bundle && slices.Contains(p.names, table) {
+		data, err := p.read(table, maxResourceTableBytes)
+		if err != nil {
+			return nil, true
+		}
+		paths, unresolved, err = axml.ProtoFilePaths(data, "xml", name)
+		if err != nil {
+			return nil, true
+		}
+		for i := range paths {
+			paths[i] = "base/" + paths[i]
+		}
+		return paths, unresolved
+	}
 	for _, candidate := range p.names {
 		if safeResourceName(name) && networkResourceMatches("/"+candidate, name) && len(paths) < 32 {
 			paths = append(paths, candidate)

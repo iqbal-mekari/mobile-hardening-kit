@@ -166,7 +166,7 @@ jobs:
         run: flutter pub get
       - name: Build the Flutter example APK
         working-directory: example/flutter
-        run: flutter build apk --debug
+        run: flutter build apk --debug --flavor standard
       - name: Lint, unit-test, and enforce coverage for the plugin module
         working-directory: example/flutter/android
         run: ./gradlew :mobile_hardening_kit:lintDebug :mobile_hardening_kit:testDebugUnitTest :mobile_hardening_kit:coverageVerification

@@ -472,6 +472,32 @@ func TestConfigurationSplitCanWeakenNetworkPinning(t *testing.T) {
 	expect(t, protectionsOf(t, req)[protectionNSCPinning], model.ProtectionPresent, ownerApp, "could not be read")
 }
 
+func TestAppBundleNetworkPinning(t *testing.T) {
+	config, err := axml.Parse([]byte(`<network-security-config>` + pinSetXML("", "") + `</network-security-config>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		table []byte
+		state model.ProtectionState
+	}{
+		{axmltest.ProtoTable("network", "res/xml/network.xml"), model.ProtectionConfigured},
+		{axmltest.ProtoTable("network", "res/xml/network.xml", "@"), model.ProtectionPresent},
+		{nil, model.ProtectionConfigured},
+	} {
+		files := map[string][]byte{
+			"AndroidManifest.xml":      []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:networkSecurityConfig="@xml/network"/></manifest>`),
+			"base/res/xml/network.xml": axmltest.ProtoXML(config),
+		}
+		if tc.table != nil {
+			files["base/resources.pb"] = tc.table
+		}
+		req := protectionRequest(t, files)
+		req.Inspection.Kind = "aab"
+		expect(t, protectionsOf(t, req)[protectionNSCPinning], tc.state, ownerApp, "unexpired pin-set")
+	}
+}
+
 func TestOnlyLoadedDEXFilesAreScanned(t *testing.T) {
 	for _, tc := range []struct {
 		bundle      bool

@@ -82,7 +82,7 @@ jobs:
         run: ./gradlew :core:lintDebug :core:testDebugUnitTest :core:coverageVerification
       - name: Build the Flutter example release APK
         working-directory: example/flutter
-        run: flutter build apk --release
+        run: flutter build apk --release --flavor standard
 
       - name: Build the AAR and publish it to GitHub Packages
         working-directory: kit/native/android
@@ -103,7 +103,7 @@ jobs:
              "$src/mobile-hardening-kit-$RELEASE_TAG.module" \
              "$src/mobile-hardening-kit-$RELEASE_TAG-sources.jar" \
              "$RUNNER_TEMP/assets/"
-          cp example/flutter/build/app/outputs/flutter-apk/app-release.apk \
+          cp example/flutter/build/app/outputs/flutter-apk/app-standard-release.apk \
              "$RUNNER_TEMP/assets/mobile-hardening-kit-example-$RELEASE_TAG.apk"
           ls -l "$RUNNER_TEMP/assets"
 

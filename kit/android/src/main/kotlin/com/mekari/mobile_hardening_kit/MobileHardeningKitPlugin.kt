@@ -102,8 +102,9 @@ class MobileHardeningKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
             (it.key as? String ?: throw IllegalArgumentException("invalid_baseline")) to
               (it.value as? String ?: throw IllegalArgumentException("invalid_baseline"))
           }
-          strings("iosTeamIdentifiers") // iOS only: shape-checked, then ignored.
-          val baseline = IntegrityBaseline(strings("androidInstallerPackages"), digests, strings("iosBundledImages"))
+          val baseline = IntegrityBaseline(
+            strings("androidInstallerPackages"), digests, strings("iosBundledImages"), strings("iosTeamIdentifiers")
+          )
           if (pendingReportResult != null) {
             result.error("report_busy", "An integrity report is already running.", null)
             return

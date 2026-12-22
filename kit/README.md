@@ -473,7 +473,7 @@ From the repository root, start the example on a device or simulator:
 cd example/flutter
 flutter pub get
 flutter devices
-flutter run -d DEVICE_ID
+flutter run -d DEVICE_ID   # add --flavor standard on Android
 ```
 The example takes a snapshot on launch and subscribes to `screenEvents`. After changing a device setting, tap **Scan now** to refresh snapshot findings. Screenshot and display changes arrive through `screenEvents`; keep the app open and leave the protection switch off while testing screenshot events. A signal may be absent when a platform or device cannot expose that check.
 
@@ -556,7 +556,7 @@ cd kit
 flutter pub get
 flutter analyze
 flutter test
-cd ../example/flutter && flutter pub get && flutter build apk --debug
+cd ../example/flutter && flutter pub get && flutter build apk --debug --flavor standard
 ```
 
 Run package development commands from `kit/`; the repository root `Package.swift` continues to build the same iOS core from `kit/ios`. Consult the workspace [migration notice](../README.md) for Git dependency changes. Update `kit/CHANGELOG.md` before each kit release.
