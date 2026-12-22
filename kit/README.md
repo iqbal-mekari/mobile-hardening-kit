@@ -167,6 +167,7 @@ final report = await hardening.report(
       'lib/arm64-v8a/libapp.so': '<64 lowercase SHA-256 hex characters>',
     },
     iosBundledImages: {'Frameworks/App.framework/App'},
+    iosTeamIdentifiers: {'AAAAAAAAAA'}, // your Apple team identifiers
   ),
 );
 for (final check in report.checks) {
@@ -177,7 +178,7 @@ for (final signal in report.signals) {
 }
 ```
 
-The report schema is `mhk/integrity-report@1`: UTC `observedAt`, `signals` (the existing `HardeningSignal` records), and ordered `checks`, each with `id`, `outcome`, `reason`, and bounded `evidence`. The Android check IDs are `android.signer.matches_expected`, `android.install_source.matches_expected`, and `android.native_libraries.match_expected`; `ios.bundled_images.match_expected` is the iOS image-baseline check. Platform-inapplicable checks are explicit `unsupported` records. An empty baseline yields `not_configured`, not a successful match. Check `outcome` and `reason` before using evidence.
+The report schema is `mhk/integrity-report@1`: UTC `observedAt`, `signals` (the existing `HardeningSignal` records), and ordered `checks`, each with `id`, `outcome`, `reason`, and bounded `evidence`. The Android check IDs are `android.signer.matches_expected`, `android.install_source.matches_expected`, `android.native_libraries.match_expected`, `android.debuggable`, `android.app.virtual_host`, and `android.app.secondary_profile`; the last one is context, because company work profiles are legitimate. The iOS check IDs are `ios.bundled_images.match_expected` and `ios.signing_identity.matches_expected`. Platform-inapplicable checks are explicit `unsupported` records. An empty baseline yields `not_configured`, not a successful match. Check `outcome` and `reason` before using evidence.
 
 The native APIs return this same logical report. Kotlin callers use `MobileHardeningKit.report(config: HardeningConfig = HardeningConfig(), baseline: IntegrityBaseline = IntegrityBaseline(), completion: (Result<IntegrityReport>) -> Unit)`; inspect `result.getOrThrow()` in the callback. Swift callers use `kit.report(baseline: IntegrityBaseline = IntegrityBaseline()) { (result: Result<IntegrityReport, Error>) in ... }`. Both callbacks deliver the result asynchronously on the main thread. On Android, `report()` captures small foreground and UTC facts on the caller thread, then runs the full snapshot and remaining report work exactly once on the existing report worker, not the platform/UI thread. Completion and cancellation semantics are unchanged. This moves potentially expensive full-pass work off that thread; it does not make full passes interval checks or guarantee that reporting cannot affect responsiveness. Kotlin rejects a concurrent report immediately with `report_busy`; Swift delivers `IntegrityReportError.reportBusy` asynchronously. Dart `Future<IntegrityReport> report({IntegrityBaseline baseline = const IntegrityBaseline()})` maps platform errors to `PlatformException`. Serialize calls per kit instance: each core permits only one report in flight, while reports remain independent of stream subscriptions. A report is a single assessment, not a scheduled monitor; the opt-in monitor and independently subscribed screen-event stream retain their separate lifecycle. Screen protection is separately opt-in and must be enabled only for a product-selected sensitive flow, then restored.
 
@@ -189,6 +190,20 @@ Where available, consumers may compose these local observations with server-veri
 
 See the [runtime report architecture and evidence guide](../docs/architecture/runtime-integrity-report.md) for baseline selection, platform trust boundaries, delivery caveats, and verified capability levels.
 
+
+### Location check
+
+`checkLocation()` reports whether a recent location is marked as mock. It is opt-in, never requests permission, and never returns coordinates.
+
+```dart
+// After the app has obtained a location with its own permission.
+final check = await MobileHardeningKit().checkLocation();
+if (check.outcome == IntegrityCheckOutcome.observed) {
+  // Send this to the server as one signal; do not block on it alone.
+}
+```
+
+Android considers fixes from the past five minutes. iOS returns `unsupported` through Flutter; Swift callers pass a `CLLocation` to `checkLocation(_:)`. A rooted device can hide the mock flag. See the [runtime report guide](../docs/architecture/runtime-integrity-report.md#location-check).
 
 ## Integrity monitor
 

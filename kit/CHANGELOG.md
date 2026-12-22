@@ -5,6 +5,8 @@ All notable changes to this project are documented here.
 ## [Unreleased]
 ### Added
 - Explicit foreground `report()` API with `IntegrityReport` schema `mhk/integrity-report@1`, structured per-check outcomes, and caller-supplied Android signer/installer/native-library or iOS loaded-image baselines.
+- Report checks `android.debuggable`, `android.app.virtual_host`, `android.app.secondary_profile`, and `ios.signing_identity.matches_expected`, plus the `iosTeamIdentifiers` baseline. The iOS signing check is not yet exercised on a physical device, an App Store build, or a re-signed app.
+- Opt-in `checkLocation()`: mock-location flag of recent fixes on Android, and a native Swift overload for a host-supplied `CLLocation`. It never requests permission or returns coordinates.
 - Public runtime report usage, baseline interpretation, trust limitations, and evidence-level guidance in the kit README and runtime architecture guide.
 
 

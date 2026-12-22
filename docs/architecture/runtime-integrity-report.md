@@ -46,13 +46,13 @@ The wire schema is `mhk/integrity-report@1`:
 }
 ```
 
-`observedAt` is the report's UTC timestamp. `signals` contains the platform snapshot, in detector order, with at most one signal per type. `checks` contains four fixed entries in this order: `android.signer.matches_expected`, `android.install_source.matches_expected`, `android.native_libraries.match_expected`, `ios.bundled_images.match_expected`. Each check carries a stable ID, outcome, reason, and JSON evidence object. The Dart decoder enforces the schema, UTC timestamps, known outcomes and IDs, unique signals, and fixed check order.
+`observedAt` is the report's UTC timestamp. `signals` contains the platform snapshot, in detector order, with at most one signal per type. `checks` contains eight fixed entries in this order: `android.signer.matches_expected`, `android.install_source.matches_expected`, `android.native_libraries.match_expected`, `ios.bundled_images.match_expected`, `android.debuggable`, `android.app.virtual_host`, `android.app.secondary_profile`, `ios.signing_identity.matches_expected`. Each check carries a stable ID, outcome, reason, and JSON evidence object. The Dart decoder enforces the schema, UTC timestamps, known outcomes and IDs, unique signals, and fixed check order.
 
 Outcomes are `observed`, `not_detected`, `unsupported`, `not_configured`, `unavailable`, and `error`. They are deliberately distinct: `unsupported` means this platform/runtime does not implement that check; `not_configured` means the required expected value was not supplied; `unavailable` means the check could not obtain evidence (for example, no installer attribution); `error` means an attempted check failed; `observed` means evidence disagreed with the expectation; `not_detected` means the available evidence matched or did not find the condition. Neither `not_detected` nor `unsupported` means globally clean.
 
 ## Platform baselines and limits
 
-`IntegrityBaseline` accepts three expectation sets: `androidInstallerPackages`, `androidNativeLibraryDigests`, and `iosBundledImages`. Installer package names and native library digests are bounded to 16 entries each; iOS image paths are bounded to 256. Library IDs are the app or Flutter native library paths under `lib/<abi>/`; SHA-256 digests accept hex (colon separators are normalized). iOS image paths must be safe relative paths. Do not populate these values from untrusted runtime input.
+`IntegrityBaseline` accepts four expectation sets: `androidInstallerPackages`, `androidNativeLibraryDigests`, `iosBundledImages`, and `iosTeamIdentifiers` (at most 8 Apple team identifiers of 10 characters). Installer package names and native library digests are bounded to 16 entries each; iOS image paths are bounded to 256. Library IDs are the app or Flutter native library paths under `lib/<abi>/`; SHA-256 digests accept hex (colon separators are normalized). iOS image paths must be safe relative paths. Do not populate these values from untrusted runtime input.
 
 | Check | Android | iOS |
 | --- | --- | --- |
@@ -60,6 +60,10 @@ Outcomes are `observed`, `not_detected`, `unsupported`, `not_configured`, `unava
 | `android.install_source.matches_expected` | With an installer baseline, compares the attributed installing package name against the expected package set. Requires API level 30 or later. No attribution is `unavailable`, not a mismatch. This is an **installer-attribution floor**, not store policy or proof that a store performed the installation. | `unsupported` (`platform`). |
 | `android.native_libraries.match_expected` | Hashes expected app/Flutter native-library entries read from the installed APK set (base and split APK files) and compares SHA-256. Missing entries are unavailable; read/duplicate/budget failures are errors. This is not a general scan of loaded or external code. | `unsupported` (`platform`). |
 | `ios.bundled_images.match_expected` | `unsupported` (`platform`). | With a baseline, assesses the currently loaded images within the app bundle against expected relative paths. The main executable is excluded. System images and images outside the bundle are excluded; this is not a complete inventory of code that can execute. An incomplete inventory or unreadable identity/path is unavailable. |
+| `android.debuggable` | `observed` when the installed app has the debuggable flag. A tool can enter a debuggable app over JDWP and detach again, which a connected-debugger check misses. Development builds legitimately report `observed`. | `unsupported` (`platform`). |
+| `android.app.virtual_host` | Compares the data directory, UID ownership, and process name with the package identity. `observed` needs two or more mismatches; a single one is listed in `indicators` without becoming a finding. An app-cloning host can forge these values. | `unsupported` (`platform`). |
+| `android.app.secondary_profile` | `observed` in a managed profile (readable from API 30) or a non-primary user. This is **context, not risk**: company work profiles, vendor app clones, and secure folders are legitimate. Checks in one profile cannot see apps or accessibility services in another. | `unsupported` (`platform`). |
+| `ios.signing_identity.matches_expected` | `unsupported` (`platform`). | With a team baseline, compares the team identifier in the main executable's embedded code signature, and in a bundled provisioning profile when present, with the expected set. The signature is parsed, not cryptographically verified. No readable team is `unavailable`. |
 
 The Android signer check uses the current signer set and fails closed if any signer differs; it does not claim signing lineage validation. Native-library assessment examines finalized APK entries, including split APKs available through the installed application metadata. It cannot establish that a delivered split is finalized, complete, or representative of the package as installed by a particular store. External or later-delivered code is outside this check.
 
@@ -76,6 +80,19 @@ For `androidInstallerPackages`, choose the package IDs your own distribution pol
 For `androidNativeLibraryDigests`, derive expected hashes from the **final delivered APK artifacts** and use the exact `lib/<abi>/libapp.so` or `lib/<abi>/libflutter.so` entry path. Where delivery uses ABI or other APK splits, include the relevant final split entry digests in the expected map. Keep the baseline aligned with each build/release channel and update it as part of deliberate artifact release/rotation. Do not derive expectations from a runtime report or let clients learn their own baseline. The check hashes native-library entries available in installed APK files; it cannot prove that external delivery is final, complete, or governed by a store.
 
 For `iosBundledImages`, create the expected relative image-path set from the app build and its intended embedded frameworks, and maintain it alongside each app artifact/configuration change. Do not include the app's main executable or system images: the runtime inventory excludes those. Investigate unexpected app-bundle images as a baseline difference, not as attribution to Frida or another specific tool. This is a loaded-image inventory comparison, not runtime certificate verification.
+
+For `iosTeamIdentifiers`, list every Apple team that legitimately signs the app, including separate enterprise or white-label teams. An unlisted team is reported as `observed`. Evidence never contains team identifiers. This check has not been exercised on a physical device, an App Store or TestFlight build, or a re-signed app; confirm it on TestFlight before relying on it.
+
+## Location check
+
+`checkLocation()` is a separate opt-in call. `report()`, `snapshot()`, and the event streams never read location. It never requests permission, starts location updates, or returns coordinates or fix times.
+
+| Platform | Behavior |
+| --- | --- |
+| Android (`android.location.mock`) | Reads the last known fix of each provider when the host app already holds a location permission. Only fixes from the past five minutes decide the outcome, because Android keeps the last fix after a mock provider is removed; older fixes are counted in `staleCount`. Call it right after the app obtains a location. Kotlin callers can pass a `Location` instead. |
+| iOS (`ios.location.simulated`) | Swift callers pass the `CLLocation` that Core Location delivered. The Flutter call returns `unsupported` (`host_location_required`), so the kit does not reference location-requesting APIs; read the simulated flag from the app's location plugin. |
+
+A tool with root access can hide the mock flag. `not_detected` does not prove that a location is genuine; check plausibility on the server.
 
 ## Foreground call and stream lifecycle
 
@@ -112,6 +129,7 @@ The following evidence levels are the available verification record for this pub
 | Android core | Current SDK/core behavior suites and thresholds passed. | Unit evidence only; does not establish behavior across Android versions or devices. |
 | Android Flutter adapter | The Flutter report behavior tests linked under `android.signer.matches_expected` exercise report decoding and presentation. | Test evidence for covered adapter behavior, not every host integration or release flavor. Dashboard tests are companion-web evidence, not Flutter adapter evidence. |
 | Physical Android | Historical API 32 device: Magisk-positive native and Flutter runs, including debugger-positive evidence; a stock-control scenario was exercised in that Magisk-positive environment. Device is currently disconnected. | The control scenario is not an unrooted/stock-device negative; no current device control or stock-negative result is claimed. |
+| Physical Android, environment and location checks | On one Android 12 device: `android.debuggable` was `observed` in a debug build and `not_detected` in a release build; `android.app.virtual_host` and `android.app.secondary_profile` were `not_detected` on a normal install; `checkLocation()` was `observed` with a mock provider and `unavailable` when only stale fixes remained. | No app-cloning host, work profile, secondary user, or other Android version was exercised. |
 | iOS core | Current SDK/core behavior suites and thresholds passed. | Unit evidence, not physical-device verification. |
 | iOS simulator | Native and Flutter simulator runs, including benign bundled-framework discrepancy; actual debugger-positive signal, explicit post-detach `not_detected` clearance, and independently verified app restoration. | Simulator evidence only; no physical iOS result. |
 | Android/iOS artifact canaries | Real plain and obfuscated r2flutter canaries; Android compressed snapshot word 4, iOS word 8. | Synthetic canaries; snapshot hash maps to Dart 3.13.0 family, not SDK 3.13.7; not release-artifact acceptance. |
