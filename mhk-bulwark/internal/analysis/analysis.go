@@ -714,7 +714,17 @@ func Analyze(ctx context.Context, req Request) (Result, error) {
 	}
 	limitations := append([]string{}, inv.Limitations...)
 	limitations = append(limitations, "coverage is incomplete: platform metadata and signer baselines may be unavailable")
-	report := model.Report{Schema: model.ReportSchema, ID: "report-" + id.SHA256[:min(16, len(id.SHA256))], Artifact: id, Operation: model.Detect, Outcome: model.Unavailable, Checks: checks, Findings: findings, Limitations: limitations, GeneratedAt: now.UTC()}
+	var protections []model.Protection
+	if req.Inspection.Android != nil {
+		found, incomplete, err := analyzeProtections(ctx, req, &inv)
+		if err != nil {
+			return out, fmt.Errorf("protection inventory: %w", err)
+		}
+		protections = found
+		// Kept out of the artifact inventory: a gap here must not block a baseline.
+		limitations = append(incomplete, limitations...)
+	}
+	report := model.Report{Schema: model.ReportSchema, ID: "report-" + id.SHA256[:min(16, len(id.SHA256))], Artifact: id, Operation: model.Detect, Outcome: model.Unavailable, Checks: checks, Findings: findings, Protections: protections, Limitations: limitations, GeneratedAt: now.UTC()}
 	out = Result{Report: report, Inventory: inv}
 	return out, nil
 }
