@@ -64,6 +64,12 @@ public class MobileHardeningKitPlugin: NSObject, FlutterPlugin, FlutterStreamHan
         obscureWhileCaptured: option("obscureWhileCaptured"),
         obscureAppSwitcher: option("obscureAppSwitcher"))
       result(kit.setScreenProtection(protection).toMap())
+    case "checkLocation":
+      // A location check needs a location the host already holds; the adapter never obtains one.
+      result(
+        IntegrityCheck(
+          id: "ios.location.simulated", outcome: .unsupported, reason: "host_location_required"
+        ).dictionary)
     case "checkIntegrityNow":
       kit.checkIntegrityNow()
       result(nil)
@@ -76,6 +82,7 @@ public class MobileHardeningKitPlugin: NSObject, FlutterPlugin, FlutterStreamHan
     guard let map = value as? [String: Any],
       Set(map.keys).isSubset(of: [
         "androidInstallerPackages", "androidNativeLibraryDigests", "iosBundledImages",
+        "iosTeamIdentifiers",
       ])
     else { throw IntegrityReportError.invalidBaseline }
     func strings(_ key: String) throws -> Set<String> {
@@ -93,7 +100,8 @@ public class MobileHardeningKitPlugin: NSObject, FlutterPlugin, FlutterStreamHan
     let baseline = IntegrityBaseline(
       androidInstallerPackages: try strings("androidInstallerPackages"),
       androidNativeLibraryDigests: digests,
-      iosBundledImages: try strings("iosBundledImages"))
+      iosBundledImages: try strings("iosBundledImages"),
+      iosTeamIdentifiers: try strings("iosTeamIdentifiers"))
     try baseline.validate()
     return baseline
   }

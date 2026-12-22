@@ -79,7 +79,8 @@ public final class MobileHardeningKit {
     let baseline = IntegrityBaseline(
       androidInstallerPackages: Set(baseline.androidInstallerPackages),
       androidNativeLibraryDigests: baseline.androidNativeLibraryDigests,
-      iosBundledImages: Set(baseline.iosBundledImages))
+      iosBundledImages: Set(baseline.iosBundledImages),
+      iosTeamIdentifiers: Set(baseline.iosTeamIdentifiers))
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
       self.reportLock.lock()
@@ -91,33 +92,12 @@ public final class MobileHardeningKit {
       let result: Result<IntegrityReport, Error>
       do {
         try baseline.validate()
-        let checks: [IntegrityCheck]
-        if self.probe.isApplicationActive {
-          if baseline.iosBundledImages.isEmpty {
-            checks =
-              Self.unsupportedChecks + [
-                IntegrityCheck(
-                  id: "ios.bundled_images.match_expected", outcome: .notConfigured,
-                  reason: "image_baseline_absent")
-              ]
-          } else {
-            let inventory = self.probe.loadedImageInventory()
-            let assessment = BundledImageAssessment(
-              baseline: baseline.iosBundledImages,
-              imagePaths: inventory.paths,
-              bundleRoot: self.probe.bundleRootPath,
-              mainExecutable: self.probe.mainExecutablePath,
-              incompleteReason: inventory.incompleteReason)
-            checks = Self.unsupportedChecks + [assessment.check]
-          }
-        } else {
-          checks =
-            Self.unsupportedChecks + [
-              IntegrityCheck(
-                id: "ios.bundled_images.match_expected", outcome: .unavailable,
-                reason: "app_not_active")
-            ]
-        }
+        let checks =
+          Self.androidSignerChecks + [self.bundledImagesCheck(baseline.iosBundledImages)]
+          + Self.androidAppChecks + [
+            SigningIdentityAssessment(baseline: baseline.iosTeamIdentifiers, probe: self.probe)
+              .check
+          ]
         result = .success(
           IntegrityReport(observedAt: Date(), signals: self.snapshot(), checks: checks))
       } catch {
@@ -153,14 +133,34 @@ public final class MobileHardeningKit {
     reportLock.unlock()
     completion?(result)
   }
-  private static let unsupportedChecks = [
-    IntegrityCheck(
-      id: "android.signer.matches_expected", outcome: .unsupported, reason: "platform"),
-    IntegrityCheck(
-      id: "android.install_source.matches_expected", outcome: .unsupported, reason: "platform"),
-    IntegrityCheck(
-      id: "android.native_libraries.match_expected", outcome: .unsupported, reason: "platform"),
-  ]
+  private func bundledImagesCheck(_ baseline: Set<String>) -> IntegrityCheck {
+    let id = "ios.bundled_images.match_expected"
+    guard probe.isApplicationActive else {
+      return IntegrityCheck(id: id, outcome: .unavailable, reason: "app_not_active")
+    }
+    guard !baseline.isEmpty else {
+      return IntegrityCheck(id: id, outcome: .notConfigured, reason: "image_baseline_absent")
+    }
+    let inventory = probe.loadedImageInventory()
+    return BundledImageAssessment(
+      baseline: baseline,
+      imagePaths: inventory.paths,
+      bundleRoot: probe.bundleRootPath,
+      mainExecutable: probe.mainExecutablePath,
+      incompleteReason: inventory.incompleteReason
+    ).check
+  }
+
+  private static let androidSignerChecks = [
+    "android.signer.matches_expected",
+    "android.install_source.matches_expected",
+    "android.native_libraries.match_expected",
+  ].map { IntegrityCheck(id: $0, outcome: .unsupported, reason: "platform") }
+  private static let androidAppChecks = [
+    "android.debuggable",
+    "android.app.virtual_host",
+    "android.app.secondary_profile",
+  ].map { IntegrityCheck(id: $0, outcome: .unsupported, reason: "platform") }
 
   /// The types `snapshot()` can report on iOS, in detection order.
   static let detectionOrder: [HardeningSignalType] = [
@@ -483,6 +483,8 @@ protocol HardeningProbe {
   func hasCodeSignature() -> Bool
   var bundleRootPath: String? { get }
   var mainExecutablePath: String? { get }
+  /// Nil when the file cannot be opened for reading.
+  func openFile(atPath path: String) -> ByteSource?
   func loadedImageInventory() -> LoadedImageInventory
 }
 
@@ -532,6 +534,7 @@ struct SystemProbe: HardeningProbe {
   }
   var bundleRootPath: String? { Bundle.main.bundleURL.path }
   var mainExecutablePath: String? { Bundle.main.executableURL?.path }
+  func openFile(atPath path: String) -> ByteSource? { FileByteSource(path: path) }
 
   func loadedImageInventory() -> LoadedImageInventory {
     guard let root = bundleRootPath, let executable = mainExecutablePath else {

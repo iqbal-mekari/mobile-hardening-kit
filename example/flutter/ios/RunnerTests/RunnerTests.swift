@@ -165,6 +165,14 @@ final class RunnerTests: XCTestCase {
     }
   }
 
+  func testCheckLocationNeedsAHostSuppliedLocation() throws {
+    let check = try XCTUnwrap(call("checkLocation", nil) as? [String: Any])
+    XCTAssertEqual(check["id"] as? String, "ios.location.simulated")
+    XCTAssertEqual(check["outcome"] as? String, "unsupported")
+    XCTAssertEqual(check["reason"] as? String, "host_location_required")
+    XCTAssertEqual((check["evidence"] as? [String: Any])?.count, 0)
+  }
+
   func testUnknownMethodIsNotImplemented() {
     let plugin = MobileHardeningKitPlugin()
     var response: Any?
@@ -328,8 +336,11 @@ final class RunnerTests: XCTestCase {
         [
           "android.signer.matches_expected", "android.install_source.matches_expected",
           "android.native_libraries.match_expected", "ios.bundled_images.match_expected",
+          "android.debuggable", "android.app.virtual_host", "android.app.secondary_profile",
+          "ios.signing_identity.matches_expected",
         ])
-      XCTAssertEqual(checks?.last?["outcome"] as? String, "not_configured")
+      XCTAssertEqual(checks?.dropFirst(3).first?["outcome"] as? String, "not_configured")
+      XCTAssertEqual(checks?.last?["reason"] as? String, "team_baseline_absent")
       XCTAssertNotNil(report?["signals"] as? [[String: Any]])
       delivered.fulfill()
     }
@@ -359,6 +370,8 @@ final class RunnerTests: XCTestCase {
       ["androidInstallerPackages": "not-an-array"],
       ["androidNativeLibraryDigests": ["lib/flutter/libapp.so": 42]],
       ["iosBundledImages": ["valid/image", 7]],
+      ["iosTeamIdentifiers": "AAAAAAAAAA"],
+      ["iosTeamIdentifiers": ["too-short"]],
     ]
     for baseline in invalidBaselines {
       let received = expectation(description: "invalid baseline rejected")
@@ -385,15 +398,19 @@ final class RunnerTests: XCTestCase {
                 "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
             ],
             "iosBundledImages": ["Frameworks/Example.framework/Example"],
+            "iosTeamIdentifiers": ["AAAAAAAAAA"],
           ]
         ])
     ) { value in
       let report = value as? [String: Any]
       let checks = report?["checks"] as? [[String: Any]]
-      XCTAssertEqual(checks?.last?["id"] as? String, "ios.bundled_images.match_expected")
+      let images = checks?.dropFirst(3).first
+      XCTAssertEqual(images?["id"] as? String, "ios.bundled_images.match_expected")
       XCTAssertTrue(
         ["observed", "not_detected", "unavailable", "error"].contains(
-          checks?.last?["outcome"] as? String ?? ""))
+          images?["outcome"] as? String ?? ""))
+      XCTAssertEqual(checks?.last?["id"] as? String, "ios.signing_identity.matches_expected")
+      XCTAssertNotEqual(checks?.last?["outcome"] as? String, "not_configured")
       received.fulfill()
     }
     wait(for: [received], timeout: 2)

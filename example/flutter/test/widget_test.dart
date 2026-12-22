@@ -829,6 +829,30 @@ void main() {
           'reason': 'Not available on Android',
           'evidence': <String, Object?>{},
         },
+        <String, Object?>{
+          'id': 'android.debuggable',
+          'outcome': 'unsupported',
+          'reason': 'platform',
+          'evidence': <String, Object?>{},
+        },
+        <String, Object?>{
+          'id': 'android.app.virtual_host',
+          'outcome': 'unsupported',
+          'reason': 'platform',
+          'evidence': <String, Object?>{},
+        },
+        <String, Object?>{
+          'id': 'android.app.secondary_profile',
+          'outcome': 'unsupported',
+          'reason': 'platform',
+          'evidence': <String, Object?>{},
+        },
+        <String, Object?>{
+          'id': 'ios.signing_identity.matches_expected',
+          'outcome': 'unsupported',
+          'reason': 'platform',
+          'evidence': <String, Object?>{},
+        },
       ],
     };
 
