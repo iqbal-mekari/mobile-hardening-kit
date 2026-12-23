@@ -2,6 +2,9 @@ package lab
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -110,4 +113,31 @@ func FuzzValidateJSONL(f *testing.F) {
 	f.Fuzz(func(t *testing.T, raw string) {
 		_, _ = ValidateJSONL(strings.NewReader(raw), testSession, testHash, DefaultMaxEvidenceBytes, DefaultMaxLines)
 	})
+}
+
+func TestParseRowsValidatesReportPayload(t *testing.T) {
+	const at = "2026-01-02T03:04:05Z"
+	payload := `{"schema":"mhk/integrity-report@1","observedAt":"` + at + `","signals":[],"checks":` + reportRows + `,"challenge":"0123456789abcdef"}`
+	row := func(payload, hash string) string {
+		quoted, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return `{"schema":"bulwark/lab-evidence@1","session_id":"` + testSession + `","sequence":1,"artifact_sha256":"` + testHash + `","action":"report","source":"actual_kit_report","signals":[],"checks":` + reportRows +
+			`,"observed_at":"2026-01-02T03:04:06Z","restoration":"not_required","challenge":"0123456789abcdef","payload":` + string(quoted) + `,"payloadSha256":"` + hash + `"}` + "\n"
+	}
+	hash := func(s string) string {
+		sum := sha256.Sum256([]byte(s))
+		return base64.RawURLEncoding.EncodeToString(sum[:])
+	}
+	if _, err := ParseRows(strings.NewReader(row(payload, hash(payload))), testSession, testHash, ParseOptions{}); err != nil {
+		t.Fatalf("bound report rejected: %v", err)
+	}
+	if _, err := ParseRows(strings.NewReader(row(payload, hash("other"))), testSession, testHash, ParseOptions{}); err == nil {
+		t.Fatal("wrong payload hash accepted")
+	}
+	changed := strings.Replace(payload, "signer_matches_apk", "other_reason", 1)
+	if _, err := ParseRows(strings.NewReader(row(changed, hash(changed))), testSession, testHash, ParseOptions{}); err == nil {
+		t.Fatal("payload that differs from the row accepted")
+	}
 }
