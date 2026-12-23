@@ -19,8 +19,7 @@ dependencies:
     git:
       url: https://github.com/iqbal-mekari/mobile-hardening-kit.git
       path: kit
-      # Pin a new release tag containing the kit/ package layout.
-      ref: <release-tag>
+      ref: 0.5.0 # Pin a release; 0.4.0 and earlier have no kit/ folder.
 ```
 
 ## Native integration (no Flutter)

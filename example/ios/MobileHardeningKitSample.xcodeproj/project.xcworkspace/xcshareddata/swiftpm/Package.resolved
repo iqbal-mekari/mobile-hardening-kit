@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/iqbal-mekari/mobile-hardening-kit",
       "state" : {
-        "revision" : "89919c21c584ea76d87c08819b98c81630e60a31",
-        "version" : "0.4.0"
+        "revision" : "c6bde6c606c48b6cd44ad4c4c4495d3c41b352b7",
+        "version" : "0.5.0"
       }
     }
   ],
