@@ -1,6 +1,6 @@
 # Runtime integrity report
 
-`MobileHardeningKit.report` is an explicit, pull-only API for collecting a point-in-time snapshot and a fixed set of platform integrity assessments. It complements the existing event streams; it does not turn observations into a security boundary. Signals and checks are evidence for application policy, not proof that a device or process is trustworthy. Do not use a clean report as the sole basis for granting access or an observed heuristic as the sole basis for denying a user.
+`MobileHardeningKit.report` is an explicit, pull-only API for collecting a point-in-time snapshot and a fixed set of platform integrity assessments. It complements the existing event streams; it does not turn observations into a security boundary. Signals and checks are evidence for application policy, not proof that a device or process is trustworthy. For each attack, its limits, and sources, see [attack coverage](../security/attack-coverage.md). Do not use a clean report as the sole basis for granting access or an observed heuristic as the sole basis for denying a user.
 
 ## API
 
@@ -9,6 +9,7 @@ Dart callers use the exported baseline and report types:
 ```dart
 Future<IntegrityReport> report({
   IntegrityBaseline baseline = const IntegrityBaseline(),
+  String? challenge,
 }) async
 ```
 
@@ -18,6 +19,7 @@ The native implementations expose the corresponding call shape:
 fun report(
   config: HardeningConfig = HardeningConfig(),
   baseline: IntegrityBaseline = IntegrityBaseline(),
+  challenge: String? = null,
   completion: (Result<IntegrityReport>) -> Unit,
 )
 ```
@@ -25,6 +27,7 @@ fun report(
 ```swift
 public func report(
   baseline: IntegrityBaseline = IntegrityBaseline(),
+  challenge: String? = nil,
   completion: @escaping (Result<IntegrityReport, Error>) -> Void
 )
 ```
@@ -42,13 +45,27 @@ The wire schema is `mhk/integrity-report@1`:
   "signals": [],
   "checks": [
     {"id":"…", "outcome":"…", "reason":"…", "evidence":{}}
-  ]
+  ],
+  "challenge": "only when supplied"
 }
 ```
 
-`observedAt` is the report's UTC timestamp. `signals` contains the platform snapshot, in detector order, with at most one signal per type. `checks` contains eight fixed entries in this order: `android.signer.matches_expected`, `android.install_source.matches_expected`, `android.native_libraries.match_expected`, `ios.bundled_images.match_expected`, `android.debuggable`, `android.app.virtual_host`, `android.app.secondary_profile`, `ios.signing_identity.matches_expected`. Each check carries a stable ID, outcome, reason, and JSON evidence object. The Dart decoder enforces the schema, UTC timestamps, known outcomes and IDs, unique signals, and fixed check order.
+`observedAt` is the report's UTC timestamp. `signals` contains the platform snapshot, in detector order, with at most one signal per type. `checks` contains ten fixed entries in this order: `android.signer.matches_expected`, `android.install_source.matches_expected`, `android.native_libraries.match_expected`, `ios.bundled_images.match_expected`, `android.debuggable`, `android.app.virtual_host`, `android.app.secondary_profile`, `ios.signing_identity.matches_expected`, `android.accessibility.control_risk`, `android.signer.apk_consistent`. Each check carries a stable ID, outcome, reason, and JSON evidence object. The Dart decoder enforces the schema, UTC timestamps, known outcomes and IDs, unique signals, and fixed check order.
 
 Outcomes are `observed`, `not_detected`, `unsupported`, `not_configured`, `unavailable`, and `error`. They are deliberately distinct: `unsupported` means this platform/runtime does not implement that check; `not_configured` means the required expected value was not supplied; `unavailable` means the check could not obtain evidence (for example, no installer attribution); `error` means an attempted check failed; `observed` means evidence disagreed with the expectation; `not_detected` means the available evidence matched or did not find the condition. Neither `not_detected` nor `unsupported` means globally clean.
+
+## Binding a report
+
+`challenge` is optional: a server value that matches `^[A-Za-z0-9_-]{16,128}$`. An invalid value gives `invalid_challenge` (Dart `FormatException` before the platform call, Kotlin `IllegalArgumentException`, Swift `IntegrityReportError.invalidChallenge`).
+
+The native report and the channel reply also carry two values. Both are always present:
+
+- `payload`: the exact JSON string of the final report map (`schema`, `observedAt`, `signals`, `checks`, and `challenge` when supplied). It never contains `payload` or `payloadSha256`.
+- `payloadSha256`: base64url, without padding, of SHA-256 over the UTF-8 bytes of `payload`. It can be the Play Integrity `requestHash`; its decoded 32 bytes can be the App Attest `clientDataHash`.
+
+The Dart decoder checks the hash format, that `payload` is a string of at most 262144 characters, and that `challenge` equals the requested value.
+
+The server must hash the received `payload`, compare it with the verified token or assertion, accept each challenge once, and read findings from `payload`. The binding stops replay and changes in transit. It does not prove that the findings are true: a hooked app can hash false findings.
 
 ## Platform baselines and limits
 
@@ -61,13 +78,17 @@ Outcomes are `observed`, `not_detected`, `unsupported`, `not_configured`, `unava
 | `android.native_libraries.match_expected` | Hashes expected app/Flutter native-library entries read from the installed APK set (base and split APK files) and compares SHA-256. Missing entries are unavailable; read/duplicate/budget failures are errors. This is not a general scan of loaded or external code. | `unsupported` (`platform`). |
 | `ios.bundled_images.match_expected` | `unsupported` (`platform`). | With a baseline, assesses the currently loaded images within the app bundle against expected relative paths. The main executable is excluded. System images and images outside the bundle are excluded; this is not a complete inventory of code that can execute. An incomplete inventory or unreadable identity/path is unavailable. |
 | `android.debuggable` | `observed` when the installed app has the debuggable flag. A tool can enter a debuggable app over JDWP and detach again, which a connected-debugger check misses. Development builds legitimately report `observed`. | `unsupported` (`platform`). |
-| `android.app.virtual_host` | Compares the data directory, UID ownership, and process name with the package identity. `observed` needs two or more mismatches; a single one is listed in `indicators` without becoming a finding. An app-cloning host can forge these values. | `unsupported` (`platform`). |
+| `android.app.virtual_host` | Compares the data directory, UID ownership, and process name with the package identity. It also looks for code mapped from another package (`foreign_code`), ignoring known shared code such as WebView and Google Play services. `observed` needs two or more indicators; a single one is listed in `indicators` without becoming a finding. An app-cloning host can forge these values. | `unsupported` (`platform`). |
 | `android.app.secondary_profile` | `observed` in a managed profile (readable from API 30) or a non-primary user. This is **context, not risk**: company work profiles, vendor app clones, and secure folders are legitimate. Checks in one profile cannot see apps or accessibility services in another. | `unsupported` (`platform`). |
 | `ios.signing_identity.matches_expected` | `unsupported` (`platform`). | With a team baseline, compares the team identifier in the main executable's embedded code signature, and in a bundled provisioning profile when present, with the expected set. The signature is parsed, not cryptographically verified. A signature without a team identifier, or a bundled profile that cannot be read, is `unavailable`; an executable whose signature cannot be parsed is `error`. |
+| `android.accessibility.control_risk` | `observed` with `controlling_service` when an enabled service is not the host app, not trusted, not a declared accessibility tool, not a known system app, and can read window content, perform gestures, or take screenshots. If an enabled service has no details from the system and no risky service was found, the outcome is `unavailable` (`service_details_unreadable`), because a starting or crashed service looks the same as a hidden one. `not_detected` is `no_controlling_service`; `error` is `services_unreadable`. Evidence has counts and booleans only. Below API 31 the tool declaration is unknown. Malware can declare itself a tool. | `unsupported` (`platform`). |
+| `android.signer.apk_consistent` | `observed` (`signer_differs_from_apk`) when a `PackageManager` signer is not among the certificates in the APK Signing Block (v2, v3, v3.1) of the installed base APK; `not_detected` is `signer_matches_apk`. v1-only is `unavailable` (`apk_signing_block_absent`); read failures are `error` (`signer_unreadable`, `apk_unreadable`). No baseline needed. The signature is not cryptographically verified. | `unsupported` (`platform`). |
 
 The Android signer check uses the current signer set and fails closed if any signer differs; it does not claim signing lineage validation. Native-library assessment examines finalized APK entries, including split APKs available through the installed application metadata. It cannot establish that a delivered split is finalized, complete, or representative of the package as installed by a particular store. External or later-delivered code is outside this check.
 
 On iOS, the loaded-image check is about dyld-listed images attributable to the app bundle, not every process image. A debug dylib or other extra loaded image is not, by itself, Frida attribution. Code-signature presence is not a report check and must not be inferred from a successful bundled-image comparison.
+
+On iOS the `jailbreak` signal can also carry the techniques `rootlessPaths` and `mounts`, with optional `mountMarkers` (fixed names, at most 8) and `deniedPathCount`. These are signal metadata, not new signal types or check IDs.
 
 Root-related Android signals include a bounded package-query heuristic for known manager packages (Magisk, KernelSU, and APatch), alongside other root evidence. Package visibility and device configuration constrain that query; absence of a listed package is not proof of no root. This is not an LSPosed detection claim.
 
@@ -129,11 +150,12 @@ The following evidence levels are the available verification record for this pub
 | Android core | Current SDK/core behavior suites and thresholds passed. | Unit evidence only; does not establish behavior across Android versions or devices. |
 | Android Flutter adapter | The Flutter report behavior tests linked under `android.signer.matches_expected` exercise report decoding and presentation. | Test evidence for covered adapter behavior, not every host integration or release flavor. Dashboard tests are companion-web evidence, not Flutter adapter evidence. |
 | Physical Android | Historical API 32 device: Magisk-positive native and Flutter runs, including debugger-positive evidence; a stock-control scenario was exercised in that Magisk-positive environment. Device is currently disconnected. | The control scenario is not an unrooted/stock-device negative; no current device control or stock-negative result is claimed. |
-| Physical Android, environment and location checks | On one Android 12 device: `android.debuggable` was `observed` in a debug build and `not_detected` in a release build; `android.app.virtual_host` and `android.app.secondary_profile` were `not_detected` on a normal install; `checkLocation()` was `observed` with a mock provider and `unavailable` when only stale fixes remained. | No app-cloning host, work profile, secondary user, or other Android version was exercised. |
+| Physical Android, environment and location checks | On one Android 12 device: `android.debuggable` was `observed` in a debug build and `not_detected` in a release build; `android.app.virtual_host` and `android.app.secondary_profile` were `not_detected` on a normal install; `checkLocation()` was `observed` with a mock provider and `unavailable` when only stale fixes remained. | No real app-cloning host, work profile, secondary user, or other Android version was exercised. |
 | iOS core | Current SDK/core behavior suites and thresholds passed. | Unit evidence, not physical-device verification. |
 | iOS simulator | Native and Flutter simulator runs, including benign bundled-framework discrepancy; actual debugger-positive signal, explicit post-detach `not_detected` clearance, and independently verified app restoration. | Simulator evidence only; no physical iOS result. |
 | Android/iOS artifact canaries | Real plain and obfuscated r2flutter canaries; Android compressed snapshot word 4, iOS word 8. | Synthetic canaries; snapshot hash maps to Dart 3.13.0 family, not SDK 3.13.7; not release-artifact acceptance. |
-| Screenshot callback | API 32 callback unsupported; no actual positive capture-event evidence. | No prevention guarantee; unsupported callback is not a successful negative observation. |
+| Physical Android, tamper checks | On one Android 12 device: `android.accessibility.control_risk` was `observed` with a remote-control app and `not_detected` once trusted; `android.signer.apk_consistent` was `observed` with a simulated PackageManager answer; `android.app.virtual_host` was `observed` with a simulated guest. | No malicious service, real repackaging tool, or real app-cloning host was exercised. |
+| Screenshot callback | API 32 callback unsupported; events arrived on API 34 and 36.1 emulators. | No prevention guarantee; unsupported callback is not a successful negative observation. |
 
 The historical physical API 32 run is positive-only; no current device control, stock-negative, API 24, latest Android API, Play-delivery behavior, or physical KernelSU/APatch setup is claimed. The authorized physical iOS run was deliberately skipped. Screenshot callback behavior on API 32 is unsupported, with no positive capture-event evidence and no prevention guarantee. No evidence here establishes local attestation verification or automatic backend forwarding.
 
