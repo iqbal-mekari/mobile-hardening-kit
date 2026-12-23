@@ -2,17 +2,17 @@
 
 ## Flutter Git dependencies
 
-The Flutter package is now in `kit/`. Change Git dependencies to select that directory and use a revision that contains the migration:
+The Flutter package is now in `kit/`. Change Git dependencies to select that directory and use release `0.5.0` or later:
 
 ```yaml
 mobile_hardening_kit:
   git:
     url: https://github.com/iqbal-mekari/mobile-hardening-kit.git
     path: kit
-    ref: <revision-containing-kit-layout>
+    ref: 0.5.0
 ```
 
-The Dart package name, published package identity, and imports remain unchanged. Do not assume an older release tag, including `0.4.0`, contains the new path. Published-package consumers do not need the Git `path` setting.
+The Dart package name, published package identity, and imports remain unchanged. Release `0.4.0` and earlier do not contain the new path. Published-package consumers do not need the Git `path` setting.
 
 ## Native consumers and examples
 

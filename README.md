@@ -6,14 +6,14 @@ This repository contains the Flutter package (`kit/`), Flutter-free native cores
 
 ## Git dependency layout
 
-The Flutter package moved into `kit/`; the package name and Dart imports did not change. Git-based Flutter consumers must select `path: kit` and pin a revision or release tag that actually contains this layout. Do not assume the existing `0.4.0` release tag contains it.
+The Flutter package moved into `kit/`; the package name and Dart imports did not change. Git-based Flutter consumers must select `path: kit` and pin release `0.5.0` or later. Release `0.4.0` and earlier do not contain this layout.
 
 ```yaml
 mobile_hardening_kit:
   git:
     url: https://github.com/iqbal-mekari/mobile-hardening-kit.git
     path: kit
-    ref: <revision-containing-kit-layout>
+    ref: 0.5.0
 ```
 
 Published package consumers continue to use the existing package name and imports. Migration details and native integration notes are in the [migration guide](docs/migration.md).
