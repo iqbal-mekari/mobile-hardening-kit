@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/services.dart';
 import 'package:mobile_hardening_kit/mobile_hardening_kit.dart';
@@ -190,6 +191,7 @@ class OwnedLabCollector {
       try {
         report = await _kit.report(
           baseline: _decodeBaseline(command['baseline']),
+          challenge: _labChallenge(),
         );
       } finally {
         final elapsedUs = stopwatch.elapsedMicroseconds;
@@ -218,7 +220,21 @@ class OwnedLabCollector {
       report.signals,
       report.checks.map(_encodeCheck).toList(growable: false),
       performance: performance,
+      binding: <String, Object?>{
+        'challenge': ?report.challenge,
+        'payload': report.payload,
+        'payloadSha256': report.payloadSha256,
+      },
     );
+  }
+
+  /// Only exercises the report binding: no server issued this challenge, so it
+  /// gives no replay protection.
+  static String _labChallenge() {
+    final random = Random.secure();
+    return base64Url
+        .encode(List<int>.generate(32, (_) => random.nextInt(256)))
+        .replaceAll('=', '');
   }
 
   bool _isCurrentMonitoring(
@@ -325,6 +341,7 @@ class OwnedLabCollector {
     List<HardeningSignal> signals,
     List<Map<String, Object?>> checks, {
     Map<String, Object?>? performance,
+    Map<String, Object?>? binding,
   }) async {
     final row = _baseRow()
       ..addAll(<String, Object?>{
@@ -336,6 +353,7 @@ class OwnedLabCollector {
         'performance': ?performance,
         'observed_at': DateTime.now().toUtc().toIso8601String(),
         'restoration': 'not_required',
+        ...?binding,
       });
     await _append(row);
   }
@@ -399,7 +417,7 @@ class OwnedLabCollector {
       if (_disposed) return;
       row['sequence'] = _sequence + 1;
       final encoded = jsonEncode(row);
-      if (utf8.encode(encoded).length > _maxEvidenceBytes) {
+      if (utf8.encode(encoded).length >= _maxEvidenceBytes) {
         throw const FormatException('Evidence exceeds size limit');
       }
       final path = await _channel.invokeMethod<String>(

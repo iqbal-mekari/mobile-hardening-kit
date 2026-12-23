@@ -5,6 +5,7 @@ import android.app.Application
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -57,6 +58,8 @@ internal class IntegrityMonitor(
   config: IntegrityMonitorConfig,
   private val env: MonitorEnv,
   private val listener: HardeningSignalListener,
+  /** Techniques whose source the last [scan] could not read; a finding that used one is not cleared. */
+  private val unreadable: Set<String> = emptySet(),
   private val scan: (IntegrityTier) -> List<HardeningSignal>
 ) : Application.ActivityLifecycleCallbacks {
   private val intervalMs = config.intervalMs.coerceIn(MIN_INTERVAL_MS, MAX_INTERVAL_MS)
@@ -135,7 +138,12 @@ internal class IntegrityMonitor(
 
   private fun submit(tier: IntegrityTier, trigger: String) {
     env.background.execute {
-      val events = diff(tier, trigger, scan(tier))
+      val found = try { scan(tier) } catch (e: Throwable) {
+        // The message can hold paths or package names, so only the class is logged.
+        Log.w("MobileHardeningKit", "Skipped integrity pass: tier=$tier trigger=$trigger error=${e.javaClass.simpleName}")
+        return@execute
+      }
+      val events = diff(tier, trigger, found)
       if (events.isNotEmpty()) env.main(Runnable { if (active) events.forEach(listener::onSignal) })
     }
   }
@@ -157,7 +165,9 @@ internal class IntegrityMonitor(
     val foundTypes = found.map { it.type }.toSet()
     for (type in covered) {
       if (type in foundTypes) continue
-      val previous = last.remove(type) ?: continue
+      val previous = last[type] ?: continue
+      if ((previous.second["techniques"] as? List<*>).orEmpty().any { it in unreadable }) continue
+      last.remove(type)
       event(type, isoTimestamp(), previous.second, "cleared")
     }
     return events

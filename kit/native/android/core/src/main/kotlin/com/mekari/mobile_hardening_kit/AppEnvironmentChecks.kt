@@ -20,6 +20,10 @@ internal interface AppEnvironment {
   fun componentProcessNames(): Set<String>
   /** Null when the platform cannot say (below API 30, or no user service). */
   fun isManagedProfile(): Boolean?
+  /** This process's memory mappings. */
+  fun mappings(): List<Mapping>
+  /** Null when the package is not visible to this app. */
+  fun isSystemPackage(name: String): Boolean?
 }
 
 internal class AndroidAppEnvironment(private val context: Context, private val files: FileAccess) : AppEnvironment {
@@ -48,6 +52,9 @@ internal class AndroidAppEnvironment(private val context: Context, private val f
 
   override fun isManagedProfile(): Boolean? =
     if (Build.VERSION.SDK_INT >= 30) context.getSystemService(UserManager::class.java)?.isManagedProfile else null
+
+  override fun mappings(): List<Mapping> = files.mappings()
+  override fun isSystemPackage(name: String): Boolean? = context.isSystemPackage(name)
 }
 
 /** Report-only heuristics about how and where the app is running. */
@@ -74,7 +81,8 @@ internal class AppEnvironmentChecks(private val environment: AppEnvironment) {
     val results = listOf(
       "data_dir" to read(::dataDirUnexpected),
       "uid_ownership" to read(::uidNotOwned),
-      "process_name" to read(::processNameUnexpected)
+      "process_name" to read(::processNameUnexpected),
+      "foreign_code" to read(::foreignCodeMapped)
     )
     val indicators = results.filter { it.second == true }.map { it.first }
     val unreadable = results.filter { it.second == null }.map { it.first }
@@ -137,6 +145,13 @@ internal class AppEnvironmentChecks(private val environment: AppEnvironment) {
     if (name == pkg || name.startsWith("$pkg:")) return false
     // A custom android:process on the application or a component is legitimate.
     return name != environment.applicationInfo().processName && name !in environment.componentProcessNames()
+  }
+
+  private fun foreignCodeMapped(): Boolean? = environment.mappings().takeIf { it.isNotEmpty() }?.let {
+    hasForeignCode(
+      it, environment.packageName, environment.applicationInfo().sharedLibraryFiles.orEmpty().filterNotNull(),
+      environment::isSystemPackage
+    )
   }
 
   companion object {

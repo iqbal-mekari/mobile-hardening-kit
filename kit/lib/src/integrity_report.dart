@@ -29,6 +29,8 @@ const Set<String> _reportCheckIds = <String>{
   'android.app.virtual_host',
   'android.app.secondary_profile',
   'ios.signing_identity.matches_expected',
+  'android.accessibility.control_risk',
+  'android.signer.apk_consistent',
 };
 
 /// Check IDs returned only by `MobileHardeningKit.checkLocation`.
@@ -37,12 +39,23 @@ const Set<String> _locationCheckIds = <String>{
   'ios.location.simulated',
 };
 
+final RegExp _challenge = RegExp(r'^[A-Za-z0-9_-]{16,128}$');
+final RegExp _payloadHash = RegExp(r'^[A-Za-z0-9_-]{43}$');
+const int _maxPayloadLength = 262144;
 final RegExp _nativeLibraryPath = RegExp(r'^lib/[^/]+/lib(?:app|flutter)\.so$');
 final RegExp _sha256Digest = RegExp(r'^[0-9a-f]{64}$');
 final RegExp _teamIdentifier = RegExp(r'^[A-Z0-9]{10}$');
 final RegExp _installerPackage = RegExp(
   r'^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$',
 );
+
+/// Throws a [FormatException] unless [challenge] is null or 16 to 128
+/// base64url characters. The message never contains the value.
+void validateIntegrityChallenge(String? challenge) {
+  if (challenge != null && !_challenge.hasMatch(challenge)) {
+    throw const FormatException('invalid_challenge');
+  }
+}
 
 class IntegrityBaseline {
   const IntegrityBaseline({
@@ -165,6 +178,9 @@ class IntegrityReport {
     required this.observedAt,
     required List<HardeningSignal> signals,
     required List<IntegrityCheck> checks,
+    required this.payload,
+    required this.payloadSha256,
+    this.challenge,
   }) : signals = List<HardeningSignal>.unmodifiable(
          signals.map(
            (signal) => HardeningSignal(
@@ -180,6 +196,9 @@ class IntegrityReport {
     required this.observedAt,
     required List<HardeningSignal> signals,
     required List<IntegrityCheck> checks,
+    required this.payload,
+    required this.payloadSha256,
+    required this.challenge,
   }) : signals = List<HardeningSignal>.unmodifiable(signals),
        checks = List<IntegrityCheck>.unmodifiable(checks);
 
@@ -187,7 +206,30 @@ class IntegrityReport {
   final List<HardeningSignal> signals;
   final List<IntegrityCheck> checks;
 
-  factory IntegrityReport.fromMap(Map<Object?, Object?> map) {
+  /// The server challenge this report was requested with, or null.
+  final String? challenge;
+
+  /// Exact JSON string of the native report (schema, observedAt, signals,
+  /// checks, and challenge when supplied). Send these bytes to the server
+  /// unchanged; re-encoding the other fields does not reproduce the hash.
+  final String payload;
+
+  /// Unpadded base64url SHA-256 of the UTF-8 bytes of [payload]. Usable as the
+  /// Play Integrity `requestHash`; its decoded bytes are the App Attest
+  /// `clientDataHash`.
+  ///
+  /// It binds the report to an attestation token and a server challenge, which
+  /// stops replay and changes in transit. It does not prove the findings are
+  /// true: a hooked app can hash false findings. This package only checks the
+  /// format; the server must recompute the hash.
+  final String payloadSha256;
+
+  /// Strictly decodes the native reply. [challenge] is the requested one; the
+  /// reply must carry exactly that value, or none when it is null.
+  factory IntegrityReport.fromMap(
+    Map<Object?, Object?> map, {
+    String? challenge,
+  }) {
     if (map['schema'] != 'mhk/integrity-report@1') {
       throw const FormatException('Unsupported integrity report schema');
     }
@@ -247,10 +289,26 @@ class IntegrityReport {
       }
       checks.add(check);
     }
+    if (challenge == null
+        ? map.containsKey('challenge')
+        : map['challenge'] != challenge) {
+      throw const FormatException('Report challenge does not match');
+    }
+    final payload = map['payload'];
+    if (payload is! String || payload.length > _maxPayloadLength) {
+      throw const FormatException('Malformed report payload');
+    }
+    final payloadSha256 = map['payloadSha256'];
+    if (payloadSha256 is! String || !_payloadHash.hasMatch(payloadSha256)) {
+      throw const FormatException('Malformed report payload hash');
+    }
     return IntegrityReport._validated(
       observedAt: observedAt,
       signals: signals,
       checks: checks,
+      challenge: challenge,
+      payload: payload,
+      payloadSha256: payloadSha256,
     );
   }
 }

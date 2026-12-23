@@ -23,6 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import org.robolectric.util.ReflectionHelpers
 
 /** Manually driven background executor, main poster and timer. */
@@ -110,6 +111,12 @@ class IntegrityMonitorTest {
       scanned
     }
 
+  /** A monitor whose passes throw while [failure] returns something. */
+  private fun failingMonitor(failure: () -> Throwable?) =
+    IntegrityMonitor(IntegrityMonitorConfig(), fake.env(), { received += it }) { failure()?.let { throw it } ?: scanned }
+
+  private val failures = listOf(SecurityException("/secret/path com.secret.app"), OutOfMemoryError("/secret/path"))
+
   private fun changes() = received.map { Triple(it.type, it.metadata["change"], it.metadata["trigger"]) }
 
   @Test
@@ -128,6 +135,93 @@ class IntegrityMonitorTest {
     monitor.checkNow()
     fake.flush()
     assertEquals(1, received.size)
+    monitor.stop()
+  }
+
+  // --- failed passes ----------------------------------------------------------------------------
+
+  @Test
+  fun failedPassIsSkippedAndKeepsEarlierFindings() {
+    for (error in failures) {
+      received.clear()
+      var failure: Throwable? = null
+      scanned = listOf(root)
+      val monitor = failingMonitor { failure }
+      monitor.start(null)
+      fake.flush()
+      assertEquals(listOf(Triple("root", "detected", "start")), changes())
+
+      failure = error
+      scanned = emptyList()
+      monitor.checkNow()
+      fake.flush()
+      assertEquals("nothing is cleared or repeated after $error", 1, received.size)
+
+      failure = null
+      scanned = listOf(root, frida)
+      monitor.checkNow()
+      fake.flush()
+      assertEquals(Triple("instrumentation", "detected", "manual"), changes().last())
+      assertEquals("the earlier finding was still known", 2, received.size)
+
+      scanned = emptyList()
+      monitor.checkNow()
+      fake.flush()
+      assertEquals(listOf("cleared", "cleared"), changes().drop(2).map { it.second })
+      monitor.stop()
+    }
+  }
+
+  @Test
+  fun failedFirstPassAndIntervalPassesDoNotStopTheTimer() {
+    for (error in failures) {
+      received.clear()
+      var failure: Throwable? = error
+      scanned = listOf(frida)
+      val monitor = failingMonitor { failure }
+      monitor.start(startedActivity().get())
+      fake.flush()
+      repeat(2) {
+        fake.fire()
+        fake.flush()
+      }
+      assertTrue(received.isEmpty())
+      failure = null
+      fake.fire()
+      fake.flush()
+      assertEquals(listOf(Triple("instrumentation", "detected", "interval")), changes())
+      monitor.stop()
+    }
+  }
+
+  @Test
+  fun failedPassLogsOneWarningWithoutDetails() {
+    for (error in failures) {
+      ShadowLog.clear()
+      val monitor = failingMonitor { error }
+      monitor.start(startedActivity().get())
+      fake.flush()
+      fake.fire()
+      fake.flush()
+      monitor.stop()
+      val logs = ShadowLog.getLogs().filter { it.tag == "MobileHardeningKit" }
+      val name = error.javaClass.simpleName
+      assertEquals(
+        listOf("Skipped integrity pass: tier=FULL trigger=start error=$name",
+          "Skipped integrity pass: tier=RUNTIME trigger=interval error=$name"),
+        logs.map { it.msg }
+      )
+      assertTrue(logs.all { it.type == android.util.Log.WARN && it.throwable == null })
+    }
+  }
+
+  @Test
+  fun exceptionFromTheHostListenerIsNotCaught() {
+    scanned = listOf(root)
+    val monitor = IntegrityMonitor(IntegrityMonitorConfig(), fake.env(), { throw IllegalStateException("host") }) { scanned }
+    monitor.start(null)
+    fake.runBackground()
+    org.junit.Assert.assertThrows(IllegalStateException::class.java) { fake.runMain() }
     monitor.stop()
   }
 
@@ -529,6 +623,7 @@ class IntegrityMonitorTest {
   }
 
   @Test
+  @Config(shadows = [PresentationDisplayManagerShadow::class])
   fun monitoringIsIndependentOfObserving() {
     val kit = kit(fridaFiles())
     val screen = mutableListOf<HardeningSignal>()
@@ -544,7 +639,7 @@ class IntegrityMonitorTest {
 
     kit.startObserving { screen += it }
     kit.stopMonitoring()
-    kit.onDisplayChanged(1)
+    kit.onDisplayAdded(org.robolectric.shadows.ShadowDisplayManager.addDisplay("w800dp-h480dp"))
     assertEquals(HardeningSignalType.EXTERNAL_DISPLAY, screen.single().type)
     kit.stopObserving()
   }
@@ -650,5 +745,67 @@ class IntegrityMonitorTest {
     }
     kit.stopMonitoring()
     assertEquals(listOf(Triple("devModeEnabled", "detected", "start")), changes())
+  }
+
+  @Test fun unreadableProcFilesKeepEarlierFindings() {
+    var broken = false
+    val files = object : FileAccess {
+      override fun exists(path: String) = false
+      override fun list(path: String) = emptyList<String>()
+      override fun readLines(path: String): List<String> = when {
+        broken -> throw java.io.IOException("Too many open files")
+        path == "/proc/self/maps" -> listOf("7000-8000 r-xp 00000000 fd:00 1 /data/local/tmp/frida-agent-64.so")
+        path == "/proc/self/status" -> listOf("TracerPid:\t42")
+        path == "/proc/self/mountinfo" -> listOf("1 2 0:1 / /data/adb/modules rw - tmpfs magisk rw")
+        else -> emptyList()
+      }
+    }
+    val received = mutableListOf<HardeningSignal>()
+    val kit = MobileHardeningKit(RuntimeEnvironment.getApplication(), files, monitorEnv = {
+      MonitorEnv(Executor { it.run() }, { it.run() }, { _, _ -> {} })
+    })
+    val types = setOf(HardeningSignalType.INSTRUMENTATION, HardeningSignalType.DEBUGGER_ATTACH, HardeningSignalType.ROOT)
+    fun changes() = received.filter { it.type in types }.map { it.metadata["change"] }
+    kit.startMonitoring(IntegrityMonitorConfig(), { received += it })
+    assertEquals(List(3) { "detected" }, changes())
+    broken = true
+    kit.checkIntegrityNow()
+    assertEquals(3, changes().size)
+    broken = false
+    kit.checkIntegrityNow()
+    assertEquals(3, changes().size)
+    kit.stopMonitoring()
+  }
+
+  @Test fun findingFromAnotherSourceClearsWhileProcFilesAreUnreadable() {
+    ReflectionHelpers.setStaticField(Build::class.java, "TAGS", "test-keys")
+    val received = mutableListOf<HardeningSignal>()
+    val unreadable = object : FileAccess {
+      override fun exists(path: String) = false
+      override fun list(path: String) = emptyList<String>()
+      override fun readLines(path: String): List<String> = throw java.io.IOException("denied")
+    }
+    val kit = MobileHardeningKit(RuntimeEnvironment.getApplication(), unreadable, monitorEnv = {
+      MonitorEnv(Executor { it.run() }, { it.run() }, { _, _ -> {} })
+    })
+    kit.startMonitoring(IntegrityMonitorConfig(), { received += it })
+    ReflectionHelpers.setStaticField(Build::class.java, "TAGS", "release-keys")
+    kit.checkIntegrityNow()
+    assertEquals(
+      listOf("detected", "cleared"), received.filter { it.type == HardeningSignalType.ROOT }.map { it.metadata["change"] }
+    )
+    kit.stopMonitoring()
+  }
+
+  @Test fun longArtifactNamesAreNotCutInsideACharacter() {
+    val name = "frida-agent" + "a".repeat(108) + "\uD83D\uDE00.so"
+    val files = object : FileAccess {
+      override fun exists(path: String) = false
+      override fun list(path: String) = emptyList<String>()
+      override fun readLines(path: String) =
+        if (path == "/proc/self/maps") listOf("7000-8000 r-xp 00000000 fd:00 1 /data/local/tmp/$name") else emptyList()
+    }
+    val signal = MobileHardeningKit(RuntimeEnvironment.getApplication(), files).runtimeSignals().single()
+    assertEquals(listOf("frida-agent" + "a".repeat(108)), signal.metadata["artifacts"])
   }
 }

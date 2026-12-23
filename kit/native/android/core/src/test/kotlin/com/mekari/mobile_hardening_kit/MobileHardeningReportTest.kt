@@ -47,7 +47,7 @@ class MobileHardeningReportTest {
       "android.signer.matches_expected", "android.install_source.matches_expected",
       "android.native_libraries.match_expected", "ios.bundled_images.match_expected",
       "android.debuggable", "android.app.virtual_host", "android.app.secondary_profile",
-      "ios.signing_identity.matches_expected"
+      "ios.signing_identity.matches_expected", "android.accessibility.control_risk", "android.signer.apk_consistent"
     ), result.checks.map { it.id })
     assertEquals(IntegrityCheckOutcome.NOT_CONFIGURED, result.checks[0].outcome)
     assertEquals(IntegrityCheckOutcome.NOT_CONFIGURED, result.checks[1].outcome)
@@ -202,7 +202,10 @@ class MobileHardeningReportTest {
       it.outcome == IntegrityCheckOutcome.UNAVAILABLE && it.reason == "app_not_active"
     })
     assertEquals(IntegrityCheckOutcome.UNSUPPORTED, report.checks[7].outcome)
-    assertEquals(8, report.checks.size)
+    assertTrue(report.checks.subList(8, 10).all {
+      it.outcome == IntegrityCheckOutcome.UNAVAILABLE && it.reason == "app_not_active"
+    })
+    assertEquals(10, report.checks.size)
   }
   @Test fun backgroundingDuringHashPreventsAStaleForegroundAssessment() {
     var foregroundChecks = 0
@@ -214,8 +217,14 @@ class MobileHardeningReportTest {
     )
     val report = kit.reportResult(baseline = IntegrityBaseline(
       androidInstallerPackages = setOf("com.example.store")
-    ))
+    ), challenge = "challenge_1234-5678")
     assertEquals(2, foregroundChecks)
+    val payload = org.json.JSONObject(report.payload)
+    assertEquals("challenge_1234-5678", payload.getString("challenge"))
+    val sent = payload.getJSONArray("checks")
+    assertEquals(report.checks.map { it.reason }, (0 until sent.length()).map { sent.getJSONObject(it).getString("reason") })
+    assertEquals("app_not_active", sent.getJSONObject(9).getString("reason"))
+    assertEquals(sha256Base64Url(report.payload), report.toMap()["payloadSha256"])
     assertTrue(report.checks.take(3).all { it.outcome == IntegrityCheckOutcome.UNAVAILABLE })
     assertEquals("app_not_active", report.checks[0].reason)
   }
@@ -229,6 +238,60 @@ class MobileHardeningReportTest {
       baseline = IntegrityBaseline(androidNativeLibraryDigests = mapOf("bad-path" to "00".repeat(32)))
     ) { invalid = it }
     assertEquals("invalid_baseline", invalid?.exceptionOrNull()?.message)
+  }
+
+  @Test fun invalidChallengeFailsBeforeAnyWork() {
+    val queued = mutableListOf<Runnable>()
+    val kit = kit(FakePackageEvidence(), Executor { queued += it })
+    var outcome: Result<IntegrityReport>? = null
+    kit.report(challenge = "too short") { outcome = it }
+    assertTrue(outcome?.exceptionOrNull() is IllegalArgumentException)
+    assertEquals("invalid_challenge", outcome?.exceptionOrNull()?.message)
+    assertTrue(queued.isEmpty())
+    kit.report { outcome = it }
+    queued.single().run()
+    assertEquals(null, outcome?.getOrThrow()?.challenge)
+  }
+
+  @Test fun reportComparesTheSignerWithTheInstalledApkAndTheMonitorDoesNot() {
+    val certificate = "certificate".toByteArray()
+    val apk = java.io.File.createTempFile("base", ".apk").apply {
+      deleteOnExit()
+      writeBytes(apkBytes(signingBlock(pair(0x7109871a, schemeValue(listOf(certificate))))))
+    }
+    context.applicationInfo.sourceDir = apk.path
+    var reads = 0
+    val evidence = object : FakePackageEvidence(signers = setOf(digest(certificate))) {
+      override fun signingDigests(): Set<String> { reads++; return super.signingDigests() }
+    }
+    val check = reportKit(evidence).reportResult().checks[9]
+    assertEquals("signer_matches_apk", check.reason)
+    assertEquals(1, reads)
+    val monitored = reportKit(evidence)
+    monitored.startMonitoring(IntegrityMonitorConfig(), HardeningSignalListener { })
+    monitored.checkIntegrityNow()
+    monitored.stopMonitoring()
+    assertEquals(1, reads)
+    val faked = reportKit(FakePackageEvidence(signers = setOf(expectedSigner))).reportResult().checks[9]
+    assertEquals(IntegrityCheckOutcome.OBSERVED, faked.outcome)
+  }
+
+  @Test fun reportHonoursTrustedAccessibilityPackages() {
+    val component = android.content.ComponentName("com.other.helper", "com.other.helper.Service")
+    val services = object : AccessibilityEvidence {
+      override val hostPackage = context.packageName
+      override fun enabledComponents() = listOf(component)
+      override fun runningServices() = listOf(AccessibilityServiceFacts(component, true, true, false, false, false))
+      override fun isSystemPackage(name: String): Boolean? = null
+    }
+    val kit = MobileHardeningKit(
+      context, EmptyFiles,
+      monitorEnv = { MonitorEnv(Executor { it.run() }, { it.run() }, { _, _ -> ({ }) }, {}) },
+      packageEvidence = FakePackageEvidence(), reportForeground = { true }, accessibilityEvidence = services
+    )
+    assertEquals("controlling_service", kit.reportResult().checks[8].reason)
+    val trusted = HardeningConfig(trustedAccessibilityPackages = setOf("com.other.helper"))
+    assertEquals("no_controlling_service", kit.reportResult(trusted).checks[8].reason)
   }
 
   @Test fun artifactReaderFailureIsAnErrorCheckNotAnEmptySuccess() {
@@ -260,6 +323,38 @@ class MobileHardeningReportTest {
     kit.report { second = it }
     assertTrue(second?.isFailure == true)
     assertEquals(2, released)
+  }
+
+  @Test fun errorInACheckFailsTheReportAndReleasesSlot() {
+    for (error in listOf(OutOfMemoryError("probe"), StackOverflowError(), NoClassDefFoundError("probe"))) {
+      var broken = true
+      var released = 0
+      val evidence = object : FakePackageEvidence(signers = setOf(expectedSigner)) {
+        override fun signingDigests(): Set<String> = if (broken) throw error else super.signingDigests()
+      }
+      val kit = MobileHardeningKit(
+        context, EmptyFiles,
+        monitorEnv = { MonitorEnv(Executor { it.run() }, { it.run() }, { _, _ -> ({ }) }, { released++ }) },
+        packageEvidence = evidence, reportForeground = { true }
+      )
+      val config = HardeningConfig(expectedSigningCertificateSha256 = expectedSigner)
+      val outcomes = mutableListOf<Result<IntegrityReport>>()
+      kit.report(config) { outcomes += it }
+      assertEquals("completed once", 1, outcomes.size)
+      assertEquals(error, outcomes.single().exceptionOrNull())
+      assertEquals(1, released)
+      broken = false
+      assertEquals(IntegrityCheckOutcome.NOT_DETECTED, kit.reportResult(config).checks[0].outcome)
+    }
+  }
+
+  @Test fun workerThatCannotStartAThreadFailsTheReportAndReleasesSlot() {
+    val kit = kit(FakePackageEvidence(), Executor { throw OutOfMemoryError("unable to create native thread") })
+    repeat(2) {
+      var outcome: Result<IntegrityReport>? = null
+      kit.report { outcome = it }
+      assertTrue(outcome?.exceptionOrNull() is OutOfMemoryError)
+    }
   }
 
   @Test fun managerEvidenceAggregatesToOneRootSignalAndPreservesMagiskMetadata() {
@@ -317,10 +412,11 @@ class MobileHardeningReportTest {
     )
 
   private fun MobileHardeningKit.reportResult(
-    config: HardeningConfig = HardeningConfig(), baseline: IntegrityBaseline = IntegrityBaseline()
+    config: HardeningConfig = HardeningConfig(), baseline: IntegrityBaseline = IntegrityBaseline(),
+    challenge: String? = null
   ): IntegrityReport {
     var result: Result<IntegrityReport>? = null
-    report(config, baseline) { result = it }
+    report(config, baseline, challenge) { result = it }
     return result?.getOrThrow() ?: throw AssertionError("synchronous report did not complete")
   }
 }

@@ -18,9 +18,10 @@ final class IntegrityReportTests: XCTestCase {
           "android.signer.matches_expected", "android.install_source.matches_expected",
           "android.native_libraries.match_expected", "ios.bundled_images.match_expected",
           "android.debuggable", "android.app.virtual_host", "android.app.secondary_profile",
-          "ios.signing_identity.matches_expected",
+          "ios.signing_identity.matches_expected", "android.accessibility.control_risk",
+          "android.signer.apk_consistent",
         ])
-      for index in [0, 1, 2, 4, 5, 6] {
+      for index in [0, 1, 2, 4, 5, 6, 8, 9] {
         XCTAssertEqual(report.checks[index].outcome, .unsupported)
         XCTAssertEqual(report.checks[index].reason, "platform")
       }
@@ -39,10 +40,12 @@ final class IntegrityReportTests: XCTestCase {
   func testBackgroundReportIsUnavailable() {
     let probe = FakeProbe()
     probe.applicationActive = false
+    probe.isApplicationInBackground = true
     let kit = MobileHardeningKit(probe: probe, secureContainer: FakeSecureContainer())
     let done = expectation(description: "background report")
     kit.report { result in
       XCTAssertEqual(try? result.get().checks[3].outcome, .unavailable)
+      XCTAssertTrue(probe.waits.isEmpty, "the background is answered at once")
       done.fulfill()
     }
     wait(for: [done], timeout: 2)
@@ -149,7 +152,7 @@ final class IntegrityReportTests: XCTestCase {
     XCTAssertEqual(IntegrityCheckOutcome.unavailable.rawValue, "unavailable")
     XCTAssertEqual(IntegrityCheckOutcome.error.rawValue, "error")
 
-    let report = IntegrityReport(
+    let report = try IntegrityReport(
       observedAt: Date(timeIntervalSince1970: 1_799_222_400), signals: [], checks: [check])
     let map = report.dictionary
     XCTAssertEqual(map["schema"] as? String, "mhk/integrity-report@1")

@@ -94,4 +94,4 @@ internal class ApkInstalledArtifactAccess(
   private companion object { const val MAX_ENTRY_BYTES = 512L * 1024 * 1024; const val MAX_TOTAL_BYTES = 1024L * 1024 * 1024 }
 }
 
-private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+internal fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }

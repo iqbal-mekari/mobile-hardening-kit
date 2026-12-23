@@ -95,21 +95,24 @@ final class IntegrityMonitor {
   static let runtimeTier: Set<HardeningSignalType> = [.instrumentation, .debuggerAttach]
   static let imageLoadTier: Set<HardeningSignalType> = [.instrumentation]
 
-  /// Findings are equal when their type, techniques, and artifacts match; timestamps and other
-  /// metadata are ignored.
+  /// Findings are equal when their type, techniques, artifacts, and mount markers match;
+  /// timestamps and other metadata are ignored.
   private struct Finding {
     let techniques: [String]
     let artifacts: [String]
+    let mountMarkers: [String]
     let metadata: [String: Any]
 
     init(_ metadata: [String: Any]) {
       techniques = (metadata["techniques"] as? [String] ?? []).sorted()
       artifacts = (metadata["artifacts"] as? [String] ?? []).sorted()
+      mountMarkers = (metadata["mountMarkers"] as? [String] ?? []).sorted()
       self.metadata = metadata
     }
 
     func sameKey(as other: Finding) -> Bool {
       techniques == other.techniques && artifacts == other.artifacts
+        && mountMarkers == other.mountMarkers
     }
   }
 

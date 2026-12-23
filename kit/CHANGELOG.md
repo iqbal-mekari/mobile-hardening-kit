@@ -2,13 +2,33 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-23
+**Breaking for Git consumers:** the Flutter package now lives in `kit/`. See the [migration guide](https://github.com/iqbal-mekari/mobile-hardening-kit/blob/main/docs/migration.md).
+
 ### Added
 - Explicit foreground `report()` API with `IntegrityReport` schema `mhk/integrity-report@1`, structured per-check outcomes, and caller-supplied Android signer/installer/native-library or iOS loaded-image baselines.
 - Report checks `android.debuggable`, `android.app.virtual_host`, `android.app.secondary_profile`, and `ios.signing_identity.matches_expected`, plus the `iosTeamIdentifiers` baseline. The iOS signing check is not yet exercised on a physical device, an App Store build, or a re-signed app.
 - Opt-in `checkLocation()`: mock-location flag of recent fixes on Android, and a native Swift overload for a host-supplied `CLLocation`. It never requests permission or returns coordinates.
 - Public runtime report usage, baseline interpretation, trust limitations, and evidence-level guidance in the kit README and runtime architecture guide.
+- Report checks `android.accessibility.control_risk` and `android.signer.apk_consistent`, both `unsupported` on iOS.
+- Optional `challenge` on `report()`, and `payload` and `payloadSha256` on the report, to bind a report to Play Integrity or App Attest evidence. The binding does not prove that the findings are true.
+- `report()` can be called at startup: it waits up to 2 seconds for window focus on Android and for an active app on iOS.
+- Opt-in `setInteractionProtection` with `hideOverlays`, `filterObscuredTouches`, and `restrictAccessibility`; Android only. The Android library now merges `android.permission.HIDE_OVERLAY_WINDOWS` (normal permission).
+- `foreign_code` indicator for `android.app.virtual_host`.
+- iOS `jailbreak` techniques `rootlessPaths` and `mounts`, with optional `mountMarkers` and `deniedPathCount` metadata.
+- [Attack coverage](https://github.com/iqbal-mekari/mobile-hardening-kit/blob/main/docs/security/attack-coverage.md) documentation.
 
+### Removed (breaking)
+- `MobileHardeningKit.stream`, deprecated since 0.4.0. Use `screenEvents`.
+
+### Changed
+- Android `attachActivity` with a different activity now detaches the previous one first, which undoes the changes of the kit to that window.
+
+### Fixed
+- Android integrity monitor: a pass that fails is skipped instead of raising an uncaught exception in the host app. Earlier findings stay, and no event is sent for that pass. A finding that came from a `/proc` file also stays while that file cannot be read.
+- Android `detachActivity(activity)` ignores a late call for a previous activity, which removed the protection of the next one.
+- Android no longer sends `externalDisplay` events when no presentation display was connected or removed, for example on rotation. A display that was connected before listening started gives no event; read it with `snapshot()`.
+- Android screen protection no longer clears a `FLAG_SECURE` that the host app set after the activity was attached. All earlier releases (0.1.0, 0.2.0, 0.4.0) are affected: turning protection off or detaching the activity could make such a window capturable. In 0.4.0, a `setScreenProtection` call without `blockCapture` could too, and on Android 15+ so could a screen recording while the app listened to screen events.
 
 ## [0.4.0] - 2026-10-28
 

@@ -55,11 +55,34 @@ data class IntegrityCheck(
 data class IntegrityReport(
   val observedAt: String,
   val signals: List<HardeningSignal>,
-  val checks: List<IntegrityCheck>
+  val checks: List<IntegrityCheck>,
+  /** The caller's challenge, when one was supplied. */
+  val challenge: String? = null
 ) {
-  fun toMap(): Map<String, Any> = mapOf(
-    "schema" to SCHEMA, "observedAt" to observedAt,
-    "signals" to signals.map(HardeningSignal::toMap), "checks" to checks.map(IntegrityCheck::toMap)
-  )
-  companion object { const val SCHEMA = "mhk/integrity-report@1" }
+  private val content: Map<String, Any> = buildMap {
+    put("schema", SCHEMA)
+    put("observedAt", observedAt)
+    put("signals", signals.map(HardeningSignal::toMap))
+    put("checks", checks.map(IntegrityCheck::toMap))
+    challenge?.let { put("challenge", it) }
+  }
+
+  /** Exact JSON of this report. Send these bytes to the server unchanged; re-encoding the map gives another hash. */
+  val payload: String = toJson(content)
+
+  /**
+   * Unpadded base64url SHA-256 of the UTF-8 bytes of [payload], usable as the Play Integrity `requestHash`. It
+   * binds the report to an attestation token and a server challenge, which stops replay and changes in transit. It
+   * does not prove that the findings are true: a hooked app can hash false findings.
+   */
+  val payloadSha256: String = sha256Base64Url(payload)
+
+  /** The report content, plus `payload` and `payloadSha256`, which the payload itself never contains. */
+  fun toMap(): Map<String, Any> = content + mapOf("payload" to payload, "payloadSha256" to payloadSha256)
+
+  companion object {
+    const val SCHEMA = "mhk/integrity-report@1"
+    private val CHALLENGE = Regex("[A-Za-z0-9_-]{16,128}")
+    internal fun isValidChallenge(challenge: String): Boolean = CHALLENGE.matches(challenge)
+  }
 }

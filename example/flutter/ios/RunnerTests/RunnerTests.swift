@@ -337,16 +337,82 @@ final class RunnerTests: XCTestCase {
           "android.signer.matches_expected", "android.install_source.matches_expected",
           "android.native_libraries.match_expected", "ios.bundled_images.match_expected",
           "android.debuggable", "android.app.virtual_host", "android.app.secondary_profile",
-          "ios.signing_identity.matches_expected",
+          "ios.signing_identity.matches_expected", "android.accessibility.control_risk",
+          "android.signer.apk_consistent",
         ])
       XCTAssertEqual(checks?.dropFirst(3).first?["outcome"] as? String, "not_configured")
-      XCTAssertEqual(checks?.last?["reason"] as? String, "team_baseline_absent")
+      XCTAssertEqual(checks?.dropFirst(7).first?["reason"] as? String, "team_baseline_absent")
       XCTAssertNotNil(report?["signals"] as? [[String: Any]])
       delivered.fulfill()
     }
     wait(for: [delivered], timeout: 2)
     XCTAssertNil(plugin.onCancel(withArguments: nil))
     XCTAssertNil(integrityHandler.onCancel(withArguments: nil))
+  }
+
+  private func report(_ arguments: [String: Any]) -> Any? {
+    let received = expectation(description: "report reply")
+    var reply: Any?
+    plugin.handle(FlutterMethodCall(methodName: "report", arguments: arguments)) {
+      reply = $0
+      received.fulfill()
+    }
+    wait(for: [received], timeout: 2)
+    return reply
+  }
+
+  func testReportReplyCarriesTheContentOfItsPayload() throws {
+    let challenge = "server_nonce-0123456789"
+    var reply = try XCTUnwrap(report(["challenge": challenge]) as? [String: Any])
+    let payload = try XCTUnwrap(reply.removeValue(forKey: "payload") as? String)
+    let digest = try XCTUnwrap(reply.removeValue(forKey: "payloadSha256") as? String)
+    XCTAssertNotNil(digest.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression))
+    XCTAssertEqual(reply["challenge"] as? String, challenge)
+    let decoded = try JSONSerialization.jsonObject(with: Data(payload.utf8))
+    XCTAssertEqual(decoded as? NSDictionary, reply as NSDictionary)
+
+    let plain = try XCTUnwrap(report([:]) as? [String: Any])
+    XCTAssertNil(plain["challenge"])
+    XCTAssertNotNil(plain["payload"] as? String)
+    XCTAssertNotNil(plain["payloadSha256"] as? String)
+  }
+
+  func testReportRejectsInvalidChallenges() {
+    let invalid: [Any] = ["short", "spaces are not allowed", 42, NSNull()]
+    for challenge in invalid {
+      XCTAssertEqual(
+        (report(["challenge": challenge]) as? FlutterError)?.code, "invalid_challenge",
+        "\(challenge)")
+    }
+  }
+
+  func testReportErrorsMapToDistinctCodes() {
+    XCTAssertEqual(
+      MobileHardeningKitPlugin.reportErrorCode(IntegrityReportError.reportBusy), "report_busy")
+    XCTAssertEqual(
+      MobileHardeningKitPlugin.reportErrorCode(IntegrityReportError.payloadEncodingFailed),
+      "report_failed")
+    XCTAssertEqual(
+      MobileHardeningKitPlugin.reportErrorCode(IntegrityReportError.reportCancelled),
+      "report_cancelled")
+  }
+
+  func testInteractionProtectionIsUnavailableOnThisPlatform() throws {
+    let state = try XCTUnwrap(
+      call("setInteractionProtection", ["hideOverlays": true, "restrictAccessibility": true])
+        as? [String: Any])
+    XCTAssertEqual(
+      Set(state.keys),
+      ["overlaysHidden", "obscuredTouchesFiltered", "accessibilityRestricted", "unavailable"])
+    XCTAssertEqual(state["overlaysHidden"] as? Bool, false)
+    XCTAssertEqual(state["obscuredTouchesFiltered"] as? Bool, false)
+    XCTAssertEqual(state["accessibilityRestricted"] as? Bool, false)
+    XCTAssertEqual(
+      state["unavailable"] as? [String],
+      ["hideOverlays:platform", "restrictAccessibility:platform"])
+
+    let off = try XCTUnwrap(call("setInteractionProtection", nil) as? [String: Any])
+    XCTAssertEqual(off["unavailable"] as? [String], [])
   }
 
   func testReportMethodPropagatesMalformedBaselineAsPlatformError() {
@@ -409,8 +475,9 @@ final class RunnerTests: XCTestCase {
       XCTAssertTrue(
         ["observed", "not_detected", "unavailable", "error"].contains(
           images?["outcome"] as? String ?? ""))
-      XCTAssertEqual(checks?.last?["id"] as? String, "ios.signing_identity.matches_expected")
-      XCTAssertNotEqual(checks?.last?["outcome"] as? String, "not_configured")
+      let identity = checks?.dropFirst(7).first
+      XCTAssertEqual(identity?["id"] as? String, "ios.signing_identity.matches_expected")
+      XCTAssertNotEqual(identity?["outcome"] as? String, "not_configured")
       received.fulfill()
     }
     wait(for: [received], timeout: 2)

@@ -67,18 +67,54 @@ public struct IntegrityCheck {
   }
 }
 
+/// The findings of one `report` call, with a digest that binds them to an attestation token.
+///
+/// The digest and challenge stop replay and changes in transit. They do not prove that the findings
+/// are true: a hooked app can hash false findings.
 public struct IntegrityReport {
   public let observedAt: Date
   public let signals: [HardeningSignal]
   public let checks: [IntegrityCheck]
+  /// The caller's challenge; nil when none was supplied.
+  public let challenge: String?
+  /// `dictionary` as JSON with sorted keys, so equal reports have equal payloads.
+  public let payload: String
+  /// Unpadded base64url SHA-256 of the UTF-8 bytes of `payload` (43 characters). The decoded
+  /// 32 bytes can be used as the App Attest `clientDataHash`.
+  public let payloadSha256: String
+  /// The report map: the content of `payload`, without `payload` and `payloadSha256`.
+  public let dictionary: [String: Any]
 
-  public var dictionary: [String: Any] {
+  init(
+    observedAt: Date, signals: [HardeningSignal], checks: [IntegrityCheck],
+    challenge: String? = nil
+  ) throws {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return [
+    var map: [String: Any] = [
       "schema": "mhk/integrity-report@1", "observedAt": formatter.string(from: observedAt),
       "signals": signals.map(\.dictionary), "checks": checks.map(\.dictionary),
     ]
+    map["challenge"] = challenge
+    let encoded = try ReportPayload(map)
+    self.observedAt = observedAt
+    self.signals = signals
+    self.checks = checks
+    self.challenge = challenge
+    payload = encoded.json
+    payloadSha256 = encoded.sha256
+    dictionary = map
+  }
+
+  /// The Flutter channel reply: the report map plus `payload` and `payloadSha256`.
+  var channelReply: [String: Any] {
+    dictionary.merging(["payload": payload, "payloadSha256": payloadSha256]) { $1 }
   }
 }
-enum IntegrityReportError: Error, Equatable { case invalidBaseline, reportBusy, reportCancelled }
+
+/// Failures delivered by `MobileHardeningKit.report(baseline:challenge:completion:)`.
+public enum IntegrityReportError: Error, Equatable {
+  case invalidBaseline, invalidChallenge, reportBusy, reportCancelled
+  /// The findings could not be encoded as JSON.
+  case payloadEncodingFailed
+}
