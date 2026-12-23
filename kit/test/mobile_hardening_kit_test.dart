@@ -154,7 +154,7 @@ void main() {
     );
   });
 
-  test('deprecated stream forwards to screenEvents', () async {
+  test('screenEvents decodes native screen events', () async {
     messenger.setMockStreamHandler(
       eventChannel,
       MockStreamHandler.inline(
@@ -166,12 +166,9 @@ void main() {
     );
     final kit = MobileHardeningKit();
 
-    // ignore: deprecated_member_use_from_same_package
-    final signals = await kit.stream.take(1).toList();
+    final signals = await kit.screenEvents.take(1).toList();
 
     expect(signals.single.type, HardeningSignalType.screenshotTaken);
-    // ignore: deprecated_member_use_from_same_package
-    expect(kit.stream, kit.screenEvents);
   });
 
   test('screenEvents listeners share one native subscription', () async {
@@ -896,5 +893,125 @@ void main() {
     expect(make(), isNot(make(unavailable: const <String>[])));
     expect(make(), isNot(make(unavailable: const <String>['a:c'])));
     expect(make(unavailable: const <String>[]).unavailable, isEmpty);
+  });
+
+  group('interaction protection', () {
+    Map<Object?, Object?> stateReply() => <Object?, Object?>{
+      'overlaysHidden': false,
+      'obscuredTouchesFiltered': true,
+      'accessibilityRestricted': true,
+      'unavailable': <Object?>['hideOverlays:apiLevel'],
+      'extra': 'ignored',
+    };
+
+    test('sends options and decodes the applied state', () async {
+      MethodCall? received;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        received = call;
+        return stateReply();
+      });
+      final state = await MobileHardeningKit().setInteractionProtection(
+        const InteractionProtection(
+          hideOverlays: true,
+          filterObscuredTouches: true,
+        ),
+      );
+      expect(received?.method, 'setInteractionProtection');
+      expect(received?.arguments, <String, Object?>{
+        'hideOverlays': true,
+        'filterObscuredTouches': true,
+        'restrictAccessibility': false,
+      });
+      expect(state.overlaysHidden, isFalse);
+      expect(state.obscuredTouchesFiltered, isTrue);
+      expect(state.accessibilityRestricted, isTrue);
+      expect(state.unavailable, <String>['hideOverlays:apiLevel']);
+      expect(() => state.unavailable.add('x'), throwsUnsupportedError);
+    });
+
+    test('rejects a null native result', () async {
+      messenger.setMockMethodCallHandler(channel, (_) async => null);
+      await expectLater(
+        MobileHardeningKit().setInteractionProtection(
+          InteractionProtection.off,
+        ),
+        throwsFormatException,
+      );
+    });
+
+    test('rejects missing and mistyped state fields', () {
+      for (final key in <String>[
+        'overlaysHidden',
+        'obscuredTouchesFiltered',
+        'accessibilityRestricted',
+        'unavailable',
+      ]) {
+        expect(
+          () => InteractionProtectionState.fromMap(stateReply()..remove(key)),
+          throwsFormatException,
+        );
+        expect(
+          () => InteractionProtectionState.fromMap(stateReply()..[key] = 'yes'),
+          throwsFormatException,
+        );
+      }
+      expect(
+        () => InteractionProtectionState.fromMap(
+          stateReply()..['unavailable'] = <Object?>[1],
+        ),
+        throwsFormatException,
+      );
+    });
+
+    test('request defaults, off, equality, and hash code', () {
+      const all = InteractionProtection(
+        hideOverlays: true,
+        filterObscuredTouches: true,
+        restrictAccessibility: true,
+      );
+      expect(InteractionProtection.off, const InteractionProtection());
+      expect(InteractionProtection.off.toMap().values, everyElement(isFalse));
+      expect(
+        all,
+        const InteractionProtection(
+          hideOverlays: true,
+          filterObscuredTouches: true,
+          restrictAccessibility: true,
+        ),
+      );
+      expect(all.hashCode, isNot(InteractionProtection.off.hashCode));
+      for (final one in const <InteractionProtection>[
+        InteractionProtection(hideOverlays: true),
+        InteractionProtection(filterObscuredTouches: true),
+        InteractionProtection(restrictAccessibility: true),
+      ]) {
+        expect(one, isNot(InteractionProtection.off));
+      }
+    });
+
+    test('state equality and hash code', () {
+      InteractionProtectionState make({
+        bool a = false,
+        bool b = false,
+        bool c = false,
+        List<String> unavailable = const <String>['x:y'],
+      }) => InteractionProtectionState(
+        overlaysHidden: a,
+        obscuredTouchesFiltered: b,
+        accessibilityRestricted: c,
+        unavailable: unavailable,
+      );
+      expect(make(), make());
+      expect(make().hashCode, make().hashCode);
+      for (final other in <InteractionProtectionState>[
+        make(a: true),
+        make(b: true),
+        make(c: true),
+        make(unavailable: <String>[]),
+        make(unavailable: <String>['x:z']),
+      ]) {
+        expect(make(), isNot(other));
+      }
+    });
   });
 }

@@ -13,6 +13,10 @@ public final class MobileHardeningKit {
   private let reportLock = NSLock()
   private var reportGeneration: UUID?
   private var reportCompletion: ((Result<IntegrityReport, Error>) -> Void)?
+  /// Set while a report waits for the app to become active; its checks have not started.
+  private var reportWait: ActivationWait?
+  /// Longest time a report waits for the app to become active, in seconds.
+  static let activationLimit: TimeInterval = 2
   private let probe: HardeningProbe
   private let secureContainer: SecureCaptureContainer
   private let monitorEnvironment: MonitorEnvironment
@@ -41,6 +45,9 @@ public final class MobileHardeningKit {
   /// `blockCapture` attach succeeds after the app becomes active.
   public private(set) var screenProtectionState = ScreenProtectionState.off
 
+  /// Result of the latest `setInteractionProtection(_:)` call.
+  public private(set) var interactionProtectionState = InteractionProtectionState.off
+
   public convenience init() {
     self.init(probe: SystemProbe())
   }
@@ -62,8 +69,19 @@ public final class MobileHardeningKit {
     setScreenProtection(.off)
   }
   /// Performs a foreground, pull-only assessment. Completion is always delivered on main.
+  ///
+  /// If the app is not active yet, as during launch, the report waits up to 2 seconds for it and
+  /// runs as soon as the app is active. The main thread is not blocked. In the background, or
+  /// without activation in that time, the checks that need an active app are `unavailable` with the
+  /// reason `app_not_active`; the signals are still reported. A launch into the background, before
+  /// any scene connects, looks like a normal launch and waits for the limit. A report that waits
+  /// counts as running, so another call fails with `reportBusy`.
+  ///
+  /// `challenge` is an optional server nonce of 16 to 128 characters from `[A-Za-z0-9_-]`. It is
+  /// included in the report payload; any other value fails with `invalidChallenge`.
   public func report(
     baseline: IntegrityBaseline = IntegrityBaseline(),
+    challenge: String? = nil,
     completion: @escaping (Result<IntegrityReport, Error>) -> Void
   ) {
     reportLock.lock()
@@ -82,29 +100,51 @@ public final class MobileHardeningKit {
       iosBundledImages: Set(baseline.iosBundledImages),
       iosTeamIdentifiers: Set(baseline.iosTeamIdentifiers))
     DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      self.reportLock.lock()
-      guard self.reportGeneration == generation else {
-        self.reportLock.unlock()
-        return
-      }
-      self.reportLock.unlock()
-      let result: Result<IntegrityReport, Error>
+      guard let self, self.isCurrentReport(generation) else { return }
       do {
         try baseline.validate()
-        let checks =
-          Self.androidSignerChecks + [self.bundledImagesCheck(baseline.iosBundledImages)]
-          + Self.androidAppChecks + [
-            SigningIdentityAssessment(baseline: baseline.iosTeamIdentifiers, probe: self.probe)
-              .check
-          ]
-        result = .success(
-          IntegrityReport(observedAt: Date(), signals: self.snapshot(), checks: checks))
+        try ReportPayload.validate(challenge: challenge)
       } catch {
-        result = .failure(error)
+        self.finishReport(generation: generation, result: .failure(error))
+        return
       }
-      self.finishReport(generation: generation, result: result)
+      self.whenActive(generation: generation) { [weak self] in
+        guard let self, self.isCurrentReport(generation) else { return }
+        let result = Result { try self.assess(baseline: baseline, challenge: challenge) }
+        self.finishReport(generation: generation, result: result)
+      }
     }
+  }
+
+  private func isCurrentReport(_ generation: UUID) -> Bool {
+    reportLock.lock()
+    defer { reportLock.unlock() }
+    return reportGeneration == generation
+  }
+
+  /// Runs `body` now if the app is active or in the background, otherwise after the wait.
+  private func whenActive(generation: UUID, _ body: @escaping () -> Void) {
+    guard !probe.isApplicationActive, !probe.isApplicationInBackground else {
+      body()
+      return
+    }
+    let wait = probe.waitForActivation(limit: Self.activationLimit, body)
+    reportLock.lock()
+    let current = reportGeneration == generation
+    if current { reportWait = wait }
+    reportLock.unlock()
+    // `cancelReports` can run on another thread before the wait is stored.
+    if !current { wait.cancel() }
+  }
+
+  private func assess(baseline: IntegrityBaseline, challenge: String?) throws -> IntegrityReport {
+    let checks =
+      Self.androidSignerChecks + [bundledImagesCheck(baseline.iosBundledImages)]
+      + Self.androidAppChecks + [
+        SigningIdentityAssessment(baseline: baseline.iosTeamIdentifiers, probe: probe).check
+      ] + Self.androidTamperChecks
+    return try IntegrityReport(
+      observedAt: Date(), signals: snapshot(), checks: checks, challenge: challenge)
   }
 
   /// Cancels only the independent pull report; event-stream stop methods do not call this.
@@ -117,8 +157,13 @@ public final class MobileHardeningKit {
     reportGeneration = nil
     let completion = reportCompletion
     reportCompletion = nil
+    let wait = reportWait
+    reportWait = nil
     reportLock.unlock()
-    DispatchQueue.main.async { completion?(.failure(IntegrityReportError.reportCancelled)) }
+    DispatchQueue.main.async {
+      wait?.cancel()
+      completion?(.failure(IntegrityReportError.reportCancelled))
+    }
   }
 
   private func finishReport(generation: UUID, result: Result<IntegrityReport, Error>) {
@@ -130,9 +175,11 @@ public final class MobileHardeningKit {
     reportGeneration = nil
     let completion = reportCompletion
     reportCompletion = nil
+    reportWait = nil
     reportLock.unlock()
     completion?(result)
   }
+
   private func bundledImagesCheck(_ baseline: Set<String>) -> IntegrityCheck {
     let id = "ios.bundled_images.match_expected"
     guard probe.isApplicationActive else {
@@ -160,6 +207,10 @@ public final class MobileHardeningKit {
     "android.debuggable",
     "android.app.virtual_host",
     "android.app.secondary_profile",
+  ].map { IntegrityCheck(id: $0, outcome: .unsupported, reason: "platform") }
+  private static let androidTamperChecks = [
+    "android.accessibility.control_risk",
+    "android.signer.apk_consistent",
   ].map { IntegrityCheck(id: $0, outcome: .unsupported, reason: "platform") }
 
   /// The types `snapshot()` can report on iOS, in detection order.
@@ -196,11 +247,15 @@ public final class MobileHardeningKit {
     case .jailbreak:
       let paths = Self.jailbreakPaths.filter(probe.fileExists(atPath:))
       let schemes = ["cydia://", "sileo://"].filter(probe.canOpen(scheme:))
-      let techniques = (paths.isEmpty ? [] : ["paths"]) + (schemes.isEmpty ? [] : ["urlSchemes"])
+      let evidence = JailbreakEvidence(probe: probe)
+      let techniques =
+        (paths.isEmpty ? [] : ["paths"]) + (schemes.isEmpty ? [] : ["urlSchemes"])
+        + evidence.techniques
       guard !techniques.isEmpty else { return nil }
+      let artifacts = paths + evidence.rootlessPaths.filter { !paths.contains($0) }
       return [
-        "artifacts": Array(paths.prefix(8)), "urlSchemes": schemes, "techniques": techniques,
-      ]
+        "artifacts": Array(artifacts.prefix(8)), "urlSchemes": schemes, "techniques": techniques,
+      ].merging(evidence.metadata) { $1 }
     case .instrumentation:
       let listed = injectedImagePaths()
       return Self.instrumentationMetadata(listed: listed, loads: loads(listed))
@@ -297,6 +352,16 @@ public final class MobileHardeningKit {
       showObscuringView()
     }
     return publishState()
+  }
+
+  /// Accepts the cross-platform interaction-protection options. iOS has no equivalent of any of
+  /// them, so nothing is applied and each requested option is listed as `<option>:platform`.
+  @discardableResult
+  public func setInteractionProtection(_ protection: InteractionProtection)
+    -> InteractionProtectionState
+  {
+    interactionProtectionState = InteractionProtectionState(unsupported: protection)
+    return interactionProtectionState
   }
 
   /// Starts delivering capture, screenshot, and external-display changes to `handler`.
@@ -465,12 +530,23 @@ public final class MobileHardeningKit {
 protocol HardeningProbe {
   var screenCount: Int { get }
   var isApplicationActive: Bool { get }
+  /// True when the app is in the background; false while it launches.
+  var isApplicationInBackground: Bool { get }
+  /// Calls `onEnd` on main, never before returning, once the app becomes active, enters the
+  /// background, or `limit` seconds pass. Not called after `cancel()`.
+  func waitForActivation(limit: TimeInterval, _ onEnd: @escaping () -> Void) -> ActivationWait
   /// True when an iPhone/iPad app runs on an Apple silicon Mac.
   var isiOSAppOnMac: Bool { get }
   /// The API behind `isScreenCaptured()`: `"sceneCaptureState"` (iOS 17+) or `"screenIsCaptured"`.
   var captureSource: String { get }
   func keyWindow() -> UIWindow?
   func fileExists(atPath path: String) -> Bool
+  /// True when `/` belongs to a host Mac, not to an iOS device.
+  var sharesHostRootFileSystem: Bool { get }
+  /// Looks `path` up without following a final symbolic link.
+  func presence(ofPath path: String) -> PathPresence
+  /// The mounted file systems; empty when the mount table cannot be read.
+  func mountTable() -> [MountEntry]
   func canOpen(scheme: String) -> Bool
   /// Calls `body` with each loaded dyld image path; the pointer is valid only during the call.
   func forEachLoadedImage(_ body: (UnsafePointer<CChar>) -> Void)
@@ -497,6 +573,12 @@ struct SystemProbe: HardeningProbe {
   var screenCount: Int { UIScreen.screens.count }
 
   var isApplicationActive: Bool { UIApplication.shared.applicationState == .active }
+
+  var isApplicationInBackground: Bool {
+    let application = UIApplication.shared
+    return Self.isInBackground(
+      state: application.applicationState, hasScene: !application.connectedScenes.isEmpty)
+  }
 
   var isiOSAppOnMac: Bool { ProcessInfo.processInfo.isiOSAppOnMac }
 

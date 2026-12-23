@@ -305,28 +305,84 @@ class MobileHardeningKitTest {
     assertEquals(1, signal.metadata["displayCount"])
   }
 
+  private fun idle() = shadowOf(android.os.Looper.getMainLooper()).idle()
+  private fun displayStates(received: List<HardeningSignal>) =
+    received.map { Triple(it.type, it.metadata["connected"], it.metadata["displayCount"]) }
+  private fun displays(count: Int) = Triple(HardeningSignalType.EXTERNAL_DISPLAY, count > 0, count)
+
   @Test
+  @Config(shadows = [PresentationDisplayManagerShadow::class])
   fun displayChangesAreDeliveredOnlyWhileObserving() {
     val kit = kit()
     val received = mutableListOf<HardeningSignal>()
     kit.startObserving { received += it }
+    assertTrue("nothing is connected initially", received.isEmpty())
     val id = ShadowDisplayManager.addDisplay("w800dp-h480dp")
-    shadowOf(android.os.Looper.getMainLooper()).idle()
-    ShadowDisplayManager.changeDisplay(id, "w1024dp-h600dp")
+    idle()
     ShadowDisplayManager.removeDisplay(id)
-    shadowOf(android.os.Looper.getMainLooper()).idle()
-    assertTrue(received.isNotEmpty())
-    received.forEach {
-      assertEquals(HardeningSignalType.EXTERNAL_DISPLAY, it.type)
-      assertNotNull(it.metadata["connected"])
-      assertNotNull(it.metadata["displayCount"])
-    }
+    idle()
+    assertEquals(listOf(displays(1), displays(0)), displayStates(received))
 
     kit.stopObserving()
-    val before = received.size
     ShadowDisplayManager.addDisplay("w800dp-h480dp")
-    shadowOf(android.os.Looper.getMainLooper()).idle()
-    assertEquals(before, received.size)
+    idle()
+    assertEquals(2, received.size)
+  }
+
+  @Test
+  @Config(shadows = [PresentationDisplayManagerShadow::class])
+  fun displayEventsThatKeepTheCountAreNotSignals() {
+    val kit = kit()
+    val received = mutableListOf<HardeningSignal>()
+    kit.startObserving { received += it }
+    kit.onDisplayChanged(0)
+    kit.onDisplayAdded(7)
+    kit.onDisplayRemoved(7)
+    assertTrue("rotating the built-in display is not a finding", received.isEmpty())
+
+    val id = ShadowDisplayManager.addDisplay("w800dp-h480dp")
+    idle()
+    ShadowDisplayManager.changeDisplay(id, "w1024dp-h600dp")
+    kit.onDisplayChanged(0)
+    idle()
+    assertEquals(listOf(displays(1)), displayStates(received))
+  }
+
+  @Test
+  @Config(shadows = [PresentationDisplayManagerShadow::class])
+  fun displayConnectedBeforeObservingIsNotAChange() {
+    val existing = ShadowDisplayManager.addDisplay("w800dp-h480dp")
+    val kit = kit()
+    val received = mutableListOf<HardeningSignal>()
+    kit.startObserving { received += it }
+    kit.onDisplayChanged(0)
+    idle()
+    assertTrue("neither starting nor rotating is a change", received.isEmpty())
+    assertEquals(1, kit.snapshot().single().metadata["displayCount"])
+
+    val second = ShadowDisplayManager.addDisplay("w800dp-h480dp")
+    idle()
+    ShadowDisplayManager.removeDisplay(second)
+    idle()
+    ShadowDisplayManager.removeDisplay(existing)
+    idle()
+    assertEquals(listOf(displays(2), displays(1), displays(0)), displayStates(received))
+  }
+
+  @Test
+  @Config(shadows = [PresentationDisplayManagerShadow::class])
+  fun displayChangesWhileStoppedAreNotReplayed() {
+    val kit = kit()
+    val received = mutableListOf<HardeningSignal>()
+    kit.startObserving { received += it }
+    kit.stopObserving()
+    val id = ShadowDisplayManager.addDisplay("w800dp-h480dp")
+    kit.startObserving { received += it }
+    idle()
+    assertTrue(received.isEmpty())
+    ShadowDisplayManager.removeDisplay(id)
+    idle()
+    assertEquals(listOf(displays(0)), displayStates(received))
   }
 
   @Test
@@ -388,6 +444,53 @@ class MobileHardeningKitTest {
     assertTrue(isSecure(activity))
     kit.detachActivity()
     assertTrue(isSecure(activity))
+  }
+
+  private fun secureByHost(activity: Activity) = activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+
+  @Test
+  @Config(sdk = [24, 33, 35])
+  fun flagSecureSetByTheHostAfterAttachIsNeverCleared() {
+    val requests = listOf(
+      emptyList(), listOf(ScreenProtection.OFF), listOf(switcher), listOf(whileCaptured), listOf(block, ScreenProtection.OFF)
+    )
+    for (request in requests) {
+      val (kit, activity) = attached()
+      secureByHost(activity)
+      request.forEach(kit::setScreenProtection)
+      assertTrue("after $request", isSecure(activity))
+      kit.detachActivity()
+      assertTrue("detached after $request", isSecure(activity))
+    }
+  }
+
+  @Test
+  @Config(sdk = [35])
+  fun recordingEventsKeepFlagSecureSetByTheHost() {
+    for (request in listOf(ScreenProtection.OFF, whileCaptured)) {
+      val (kit, activity) = attached()
+      kit.setScreenProtection(request)
+      kit.startObserving { }
+      secureByHost(activity)
+      recordingCallback(kit).accept(WindowManager.SCREEN_RECORDING_STATE_VISIBLE)
+      assertTrue("recording with $request", isSecure(activity))
+      recordingCallback(kit).accept(WindowManager.SCREEN_RECORDING_STATE_NOT_VISIBLE)
+      assertTrue("recording ended with $request", isSecure(activity))
+      kit.stopObserving()
+      assertTrue("stopped with $request", isSecure(activity))
+    }
+  }
+
+  @Test
+  fun reattachingKeepsTrackOfTheFlagThatTheKitAdded() {
+    val (kit, first) = attached()
+    kit.setScreenProtection(block)
+    kit.attachActivity(first)
+    val (_, second) = attached(kit)
+    assertFalse("a replaced activity is restored", isSecure(first))
+    assertTrue(isSecure(second))
+    kit.setScreenProtection(ScreenProtection.OFF)
+    assertFalse(isSecure(second))
   }
 
   @Test

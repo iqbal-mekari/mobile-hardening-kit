@@ -82,7 +82,8 @@ class _ReportKit extends _ControlledKit {
   @override
   Future<IntegrityReport> report({
     IntegrityBaseline baseline = const IntegrityBaseline(),
-  }) => MobileHardeningKit().report(baseline: baseline);
+    String? challenge,
+  }) => MobileHardeningKit().report(baseline: baseline, challenge: challenge);
 }
 
 void main() {
@@ -193,6 +194,8 @@ void main() {
       'android.app.virtual_host',
       'android.app.secondary_profile',
       'ios.signing_identity.matches_expected',
+      'android.accessibility.control_risk',
+      'android.signer.apk_consistent',
     ];
     messenger.setMockMethodCallHandler(kitChannel, (call) async {
       sentBaseline = (call.arguments as Map)['baseline'];
@@ -209,6 +212,9 @@ void main() {
               'evidence': <String, Object?>{},
             },
         ],
+        'challenge': (call.arguments as Map)['challenge'],
+        'payload': '{}',
+        'payloadSha256': 'A' * 43,
       };
     });
     final kit = _ReportKit();
@@ -243,6 +249,109 @@ void main() {
     sentBaseline = null;
     await report('AAAAAAAAAA');
     expect(sentBaseline, isNull);
+    await collector.dispose();
+    await kit.close();
+  });
+
+  Map<String, Object?> binding(String payload, Object? challenge) {
+    return <String, Object?>{
+      'schema': 'mhk/integrity-report@1',
+      'observedAt': '2026-01-02T00:00:00.000Z',
+      'signals': <Object?>[],
+      'checks': <Object?>[
+        for (final id in <String>[
+          'android.signer.matches_expected',
+          'android.install_source.matches_expected',
+          'android.native_libraries.match_expected',
+          'ios.bundled_images.match_expected',
+          'android.debuggable',
+          'android.app.virtual_host',
+          'android.app.secondary_profile',
+          'ios.signing_identity.matches_expected',
+          'android.accessibility.control_risk',
+          'android.signer.apk_consistent',
+        ])
+          <String, Object?>{
+            'id': id,
+            'outcome': 'unsupported',
+            'reason': 'platform',
+            'evidence': <String, Object?>{},
+          },
+      ],
+      'challenge': challenge,
+      'payload': payload,
+      'payloadSha256': 'B' * 43,
+    };
+  }
+
+  Future<void> command(String name) => messenger.handlePlatformMessage(
+    channel.name,
+    const StandardMethodCodec().encodeMethodCall(
+      MethodCall(
+        'command',
+        jsonEncode(<String, Object?>{
+          'schema': 'bulwark/lab-command@1',
+          'session_id': 'a' * 32,
+          'artifact_sha256': 'b' * 64,
+          'command': name,
+        }),
+      ),
+    ),
+    (_) {},
+  );
+
+  List<Map<String, Object?>> evidenceRows() => writes
+      .map((row) => jsonDecode(row) as Map<String, Object?>)
+      .where((row) => row['schema'] == 'bulwark/lab-evidence@1')
+      .toList();
+
+  test('report rows carry the binding and pass the payload through', () async {
+    // Spacing, escapes, number forms and non-ASCII text that any re-encoding
+    // of the payload would change.
+    const payload =
+        '{ "z":1.0, "a":1e3,"s":"\\u0041 \\/ \\" é 😀 \u2028","n":null }';
+    final challenges = <Object?>[];
+    messenger.setMockMethodCallHandler(kitChannel, (call) async {
+      if (call.method == 'snapshot') return <Object?>[];
+      final challenge = (call.arguments as Map)['challenge'];
+      challenges.add(challenge);
+      return binding(payload, challenge);
+    });
+    final kit = _ReportKit();
+    final collector = OwnedLabCollector(channel: channel, kit: kit);
+    await collector.attach();
+    await command('report');
+    await command('report');
+    await command('snapshot');
+
+    final rows = evidenceRows();
+    expect(rows, hasLength(3));
+    for (var i = 0; i < 2; i++) {
+      expect(rows[i]['payload'], payload);
+      expect(rows[i]['payloadSha256'], 'B' * 43);
+      expect(rows[i]['challenge'], challenges[i]);
+      expect(challenges[i], matches(RegExp(r'^[A-Za-z0-9_-]{43}$')));
+    }
+    expect(challenges[0], isNot(challenges[1]));
+    expect(rows[2].keys, isNot(contains('challenge')));
+    expect(rows[2].keys, isNot(contains('payload')));
+    expect(rows[2].keys, isNot(contains('payloadSha256')));
+    await collector.dispose();
+    await kit.close();
+  });
+
+  test('an oversized report row is refused, never truncated', () async {
+    messenger.setMockMethodCallHandler(kitChannel, (call) async {
+      return binding('"' * 140000, (call.arguments as Map)['challenge']);
+    });
+    final kit = _ReportKit();
+    final collector = OwnedLabCollector(channel: channel, kit: kit);
+    await collector.attach();
+    await command('report');
+
+    expect(evidenceRows(), isEmpty);
+    final last = jsonDecode(writes.last) as Map<String, Object?>;
+    expect(last['phase'], 'error');
     await collector.dispose();
     await kit.close();
   });

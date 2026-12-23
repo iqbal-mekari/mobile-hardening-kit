@@ -1,6 +1,6 @@
 PODS:
   - Flutter (1.0.0)
-  - mobile_hardening_kit (0.4.0):
+  - mobile_hardening_kit (0.5.0):
     - Flutter
 
 DEPENDENCIES:
@@ -15,7 +15,7 @@ EXTERNAL SOURCES:
 
 SPEC CHECKSUMS:
   Flutter: 71a624a5bc0c04062bf19101d501e466baf2fb47
-  mobile_hardening_kit: fd9097f5330b6a15a579d4bf8b7b10c67fbf1870
+  mobile_hardening_kit: 23b3325b54ea7cb9b922edd522e9c7bdd4d32972
 
 PODFILE CHECKSUM: af9599a5b78492c506c4142ef4d3d77019a3fce5
 

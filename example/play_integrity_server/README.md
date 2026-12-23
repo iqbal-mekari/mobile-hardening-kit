@@ -1,6 +1,6 @@
 # Play Integrity sample verification backend
 
-This Go service implements the sample app's `POST /check` and `GET /health` endpoints. It decodes real Google Play Integrity tokens with server-side Application Default Credentials (ADC). It is not production authorization, user/tenant authentication, replay protection, or a trusted verdict for client-supplied kit signals. Decisions are illustrative sample actions only.
+This Go service is a sample. It implements the sample app's `POST /check` and `GET /health` endpoints, and a challenge-bound flow with `POST /challenge` and `POST /report`. It decodes real Google Play Integrity tokens with server-side Application Default Credentials (ADC). It is not production authorization, user/tenant authentication, or a trusted verdict for client-supplied kit signals. Decisions are illustrative sample actions only. `/check` has no replay protection of its own; `/report` does.
 
 ## Requirements and configuration
 
@@ -44,6 +44,48 @@ The environment assessment uses local root/jailbreak, instrumentation, debugger,
 - No available sources produce an unavailable assessment and a `review` decision.
 
 For example, with app recognition and licensing both passing, a local emulator finding plus a passing Play device tier produces `review` under OR or kit precedence, but `allow` under AND or provider precedence. The original finding remains visible: the policy changes the interpretation, not the evidence.
+
+## Challenge-bound reports
+
+This flow binds one `MobileHardeningKit.report` result to one server challenge and one Play Integrity token.
+
+1. `POST /challenge` (no body) returns `{"challenge": "...", "expiresInSeconds": 120}`. It returns 503 `challenge_capacity` while 10,000 unused challenges are outstanding.
+2. The app calls `report` with that challenge and requests a standard Play Integrity token with `payloadSha256` as its `requestHash`.
+3. `POST /report` with `{"payload": "...", "integrityToken": "..."}` sends the exact `payload` string. The server computes the hash itself.
+
+The server parses the payload strictly, consumes the challenge, decodes the token, and then checks package, request hash and freshness as `/check` does. The challenge is consumed **before** the call to Google, in one atomic step: of several concurrent requests only one continues, and a challenge costs at most one decode. The trade-off is that any later failure also spends it, so a retry needs a new challenge and a new report. A payload that does not parse spends nothing.
+
+A verified report returns:
+
+```json
+{
+  "verification": "verified",
+  "action": "step_up",
+  "reasons": [{"code": "play.access_risk.unknown_capturing", "effect": "step_up", "message": "..."}],
+  "playDialog": {"typeCode": 2, "name": "CLOSE_UNKNOWN_ACCESS_RISK"}
+}
+```
+
+Errors use the `/check` error shape: 400 `invalid_request` or `invalid_payload`, 401 `challenge_invalid` or `verification_invalid`, 502 and 503 as for `/check`.
+
+`action` is illustrative, and the strongest finding wins:
+
+| Action | Findings |
+| --- | --- |
+| `deny` | Signer, APK signer or native library mismatch, or `UNRECOGNIZED_VERSION` (dialog 1); app-cloning host |
+| `step_up` | `UNKNOWN_CONTROLLING` or `UNKNOWN_CAPTURING` (dialog 2); instrumentation; debugger; accessibility control risk |
+| `review` | Root or jailbreak; emulator; unexpected installer; debuggable build; `UNLICENSED` (dialog 1); device integrity not met (dialog 4); Play Protect `MEDIUM_RISK`, `HIGH_RISK` or `POSSIBLE_RISK` (dialog 5); `UNKNOWN_OVERLAYS`; any check or verdict that is missing, failed, not configured, not evaluated or unknown |
+| `allow` | None of the above. Developer mode, a secondary profile and similar context appear in `reasons` only |
+
+`playDialog` is present only when a finding at the winning level has a [Play remediation dialog](https://developer.android.com/google/play/integrity/remediation). App access risk and Play Protect are [opt-in verdicts](https://developer.android.com/google/play/integrity/verdicts); until they are enabled in Play Console, and until the app passes a full baseline, the best result is `review`.
+
+Limits:
+
+- The hash proves that this payload was bound to this token and challenge. It does not prove that the findings are true: a hooked app can hash false findings.
+- A client that never sends a report gets no decision here. In a real backend, treat a missing report as unknown, not as clean, and decide at the protected action.
+- Challenges live in the memory of one process. Several instances need a shared store with an atomic delete.
+- `/challenge` has no authentication or rate limit, so anyone who can reach it can exhaust the capacity. Tie challenges to an authenticated session in a real backend.
+- `reasons` helps you read the sample. Returning it to clients in production tells an attacker which check fired.
 
 ## Verification
 

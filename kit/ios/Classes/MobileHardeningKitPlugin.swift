@@ -39,18 +39,22 @@ public class MobileHardeningKitPlugin: NSObject, FlutterPlugin, FlutterStreamHan
       do {
         let arguments = call.arguments as? [String: Any] ?? [:]
         let baseline = try Self.parseBaseline(arguments["baseline"])
-        kit.report(baseline: baseline) { [weak self] outcome in
+        let challenge = try Self.parseChallenge(arguments["challenge"])
+        kit.report(baseline: baseline, challenge: challenge) { [weak self] outcome in
           guard let self, self.engineAttached else { return }
           switch outcome {
-          case .success(let report): result(report.dictionary)
+          case .success(let report): result(report.channelReply)
           case .failure(let error):
-            let code =
-              (error as? IntegrityReportError) == .reportBusy ? "report_busy" : "report_cancelled"
             result(
-              FlutterError(code: code, message: "Unable to produce integrity report.", details: nil)
-            )
+              FlutterError(
+                code: Self.reportErrorCode(error), message: "Unable to produce integrity report.",
+                details: nil))
           }
         }
+      } catch IntegrityReportError.invalidChallenge {
+        result(
+          FlutterError(
+            code: "invalid_challenge", message: "Invalid report challenge.", details: nil))
       } catch {
         result(
           FlutterError(
@@ -64,6 +68,14 @@ public class MobileHardeningKitPlugin: NSObject, FlutterPlugin, FlutterStreamHan
         obscureWhileCaptured: option("obscureWhileCaptured"),
         obscureAppSwitcher: option("obscureAppSwitcher"))
       result(kit.setScreenProtection(protection).toMap())
+    case "setInteractionProtection":
+      let arguments = call.arguments as? [String: Any]
+      func option(_ key: String) -> Bool { arguments?[key] as? Bool ?? false }
+      let protection = InteractionProtection(
+        hideOverlays: option("hideOverlays"),
+        filterObscuredTouches: option("filterObscuredTouches"),
+        restrictAccessibility: option("restrictAccessibility"))
+      result(kit.setInteractionProtection(protection).toMap())
     case "checkLocation":
       // A location check needs a location the host already holds; the adapter never obtains one.
       result(
@@ -75,6 +87,21 @@ public class MobileHardeningKitPlugin: NSObject, FlutterPlugin, FlutterStreamHan
       result(nil)
     default: result(FlutterMethodNotImplemented)
     }
+  }
+
+  static func reportErrorCode(_ error: Error) -> String {
+    switch error as? IntegrityReportError {
+    case .reportBusy: return "report_busy"
+    case .payloadEncodingFailed: return "report_failed"
+    default: return "report_cancelled"
+    }
+  }
+
+  private static func parseChallenge(_ value: Any?) throws -> String? {
+    guard let value else { return nil }
+    guard let challenge = value as? String else { throw IntegrityReportError.invalidChallenge }
+    try ReportPayload.validate(challenge: challenge)
+    return challenge
   }
 
   private static func parseBaseline(_ value: Any?) throws -> IntegrityBaseline {

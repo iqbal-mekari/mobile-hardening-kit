@@ -27,22 +27,29 @@ class MobileHardeningKit internal constructor(
   private val artifactAccess: (Context) -> InstalledArtifactAccess = ::ApkInstalledArtifactAccess,
   private val reportForeground: (() -> Boolean)? = null,
   appEnvironment: AppEnvironment = AndroidAppEnvironment(context.applicationContext, files),
-  locationEvidence: LocationEvidence = AndroidLocationEvidence(context.applicationContext)
+  locationEvidence: LocationEvidence = AndroidLocationEvidence(context.applicationContext),
+  accessibilityEvidence: AccessibilityEvidence = AndroidAccessibilityEvidence(context.applicationContext)
 ) : DisplayManager.DisplayListener {
   constructor(context: Context) : this(context, SystemFiles)
 
   private val context: Context = context.applicationContext
   private val environmentChecks = AppEnvironmentChecks(appEnvironment)
   private val locationCheck = LocationCheck(locationEvidence)
+  private val accessibilityCheck = AccessibilityCheck(accessibilityEvidence)
+  private val apkSignerCheck = ApkSignerCheck(packageEvidence, appEnvironment, files::exists)
+  private val interactionProtector = InteractionProtector()
   private val displayManager =
     this.context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
   private var activity: Activity? = null
   private var listener: HardeningSignalListener? = null
   private var monitor: IntegrityMonitor? = null
   private var protection = ScreenProtection.OFF
-  private var originalSecureFlag: Boolean? = null
+  /** Whether this class, not the host, set FLAG_SECURE on the attached window. */
+  private var addedSecureFlag = false
   private var recentsOverridden = false
   private var recordingVisible = false
+  /** Presentation displays when observing started or at the last event, whichever is later. */
+  private var deliveredDisplayCount = 0
   private var screenshotCallback: Any? = null
   private var recordingCallback: Any? = null
   private var recordingWindowManager: WindowManager? = null
@@ -53,10 +60,27 @@ class MobileHardeningKit internal constructor(
     val release: () -> Unit
   )
   private val pendingReports = java.util.concurrent.ConcurrentHashMap<java.util.concurrent.Future<*>, PendingReport>()
+  /** Set while a report waits for window focus; its checks have not started. */
+  private var focusWait: FocusWait? = null
 
-  /** Explicit, pull-only report. UI-dependent foreground state is captured before queuing worker probes. */
+  /**
+   * Explicit, pull-only report. UI-dependent foreground state is captured before queuing worker probes. Call from
+   * the main thread.
+   *
+   * If the attached activity has no window focus yet, as during app start, the report waits up to 2 seconds for it
+   * and starts as soon as it arrives. The main thread is not blocked. Without focus in that time, without an
+   * activity, or when focus is gone at the end, every Android check is `unavailable` with the reason
+   * `app_not_active`; the signals are still reported. A report that waits counts as running, so another call fails
+   * with `report_busy`.
+   *
+   * [challenge] is an optional server nonce of 16 to 128 base64url characters. It is copied into the report and
+   * covered by [IntegrityReport.payloadSha256]. An invalid one fails with `IllegalArgumentException("invalid_challenge")`.
+   */
   fun report(config: HardeningConfig = HardeningConfig(), baseline: IntegrityBaseline = IntegrityBaseline(),
-    completion: (Result<IntegrityReport>) -> Unit) {
+    challenge: String? = null, completion: (Result<IntegrityReport>) -> Unit) {
+    if (challenge != null && !IntegrityReport.isValidChallenge(challenge)) {
+      completion(Result.failure(IllegalArgumentException("invalid_challenge"))); return
+    }
     val expected = try { baseline.validated() } catch (e: Exception) {
       completion(Result.failure(IllegalArgumentException("invalid_baseline", e))); return
     }
@@ -64,8 +88,24 @@ class MobileHardeningKit internal constructor(
       completion(Result.failure(IllegalStateException("report_busy"))); return
     }
     val env = monitorEnv()
+    val target = activity
+    if (target == null || isReportForeground()) return runReport(config, expected, challenge, env, completion)
+    val wait = FocusWait(env.timer) { cancelled ->
+      focusWait = null
+      if (cancelled) {
+        env.release()
+        reportsInFlight.set(false)
+        completion(Result.failure(IllegalStateException("report_cancelled")))
+      } else runReport(config, expected, challenge, env, completion)
+    }
+    focusWait = wait // Before the start, which can end the wait at once.
+    wait.start(target)
+  }
+
+  private fun runReport(config: HardeningConfig, expected: IntegrityBaseline, challenge: String?, env: MonitorEnv,
+    completion: (Result<IntegrityReport>) -> Unit) {
     val observedAt = isoTimestamp()
-    val foreground = reportForeground?.invoke() ?: (activity?.hasWindowFocus() == true)
+    val foreground = isReportForeground()
     val taskRef = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.Future<*>?>()
     val delivered = java.util.concurrent.atomic.AtomicBoolean(false)
     val deliver: (Result<IntegrityReport>) -> Unit = { outcome ->
@@ -94,18 +134,23 @@ class MobileHardeningKit internal constructor(
           add(environmentChecks.virtualHost())
           add(environmentChecks.secondaryProfile())
           add(iosOnly("ios.signing_identity.matches_expected"))
+          add(accessibilityCheck.controlRisk(config.trustedAccessibilityPackages))
+          add(apkSignerCheck.assess())
         }
-        deliver(Result.success(IntegrityReport(observedAt, signals, checks)))
-      } catch (e: Exception) {
+        deliver(Result.success(IntegrityReport(observedAt, signals, checks, challenge)))
+      } catch (e: Throwable) {
+        // FutureTask swallows whatever escapes, also an Error; the caller would then wait forever.
         deliver(Result.failure(if (Thread.currentThread().isInterrupted) IllegalStateException("report_cancelled", e) else e))
       }
     }
     taskRef.set(task)
     pendingReports[task] = PendingReport(completion, delivered, env.release)
-    try { env.background.execute(task) } catch (e: Exception) { deliver(Result.failure(e)) }
+    try { env.background.execute(task) } catch (e: Throwable) { deliver(Result.failure(e)) }
   }
 
   internal fun cancelReports() {
+    // A waiting report is the only one, and its completion may already start the next.
+    focusWait?.let { return it.end(cancelled = true) }
     pendingReports.entries.toList().forEach { (future, pending) ->
       future.cancel(true)
       if (pending.delivered.compareAndSet(false, true)) {
@@ -126,7 +171,9 @@ class MobileHardeningKit internal constructor(
     IntegrityCheck(AppEnvironmentChecks.DEBUGGABLE_ID, IntegrityCheckOutcome.UNAVAILABLE, "app_not_active"),
     IntegrityCheck(AppEnvironmentChecks.VIRTUAL_HOST_ID, IntegrityCheckOutcome.UNAVAILABLE, "app_not_active"),
     IntegrityCheck(AppEnvironmentChecks.SECONDARY_PROFILE_ID, IntegrityCheckOutcome.UNAVAILABLE, "app_not_active"),
-    iosOnly("ios.signing_identity.matches_expected")
+    iosOnly("ios.signing_identity.matches_expected"),
+    IntegrityCheck(AccessibilityCheck.ID, IntegrityCheckOutcome.UNAVAILABLE, "app_not_active"),
+    IntegrityCheck(ApkSignerCheck.ID, IntegrityCheckOutcome.UNAVAILABLE, "app_not_active")
   )
 
   private fun iosOnly(id: String) = IntegrityCheck(id, IntegrityCheckOutcome.UNSUPPORTED, "platform")
@@ -181,14 +228,17 @@ class MobileHardeningKit internal constructor(
   }
 
   /** Returns observations in detection order, at most one per type. Unsupported checks are omitted. */
-  fun snapshot(config: HardeningConfig = HardeningConfig()): List<HardeningSignal> {
+  fun snapshot(config: HardeningConfig = HardeningConfig()): List<HardeningSignal> = collect(config) {}
+
+  /** [unreadable] receives each technique whose source could not be read. */
+  private fun collect(config: HardeningConfig, unreadable: (String) -> Unit): List<HardeningSignal> {
     val signals = mutableListOf<HardeningSignal>()
     fun add(type: String, vararg details: Pair<String, Any>) {
       signals.add(signal(type, details.toMap()))
     }
 
-    rootSignal()?.let(signals::add)
-    signals += runtimeSignals()
+    rootSignal(unreadable)?.let(signals::add)
+    signals += runtimeSignals(unreadable)
 
     val expectedCertificate = config.expectedSigningCertificateSha256
     if (expectedCertificate != null) {
@@ -229,10 +279,16 @@ class MobileHardeningKit internal constructor(
    * Opt-in; [ScreenProtection.OFF] restores the window. Call from the main thread.
    *
    * Android mapping:
-   * - Effective FLAG_SECURE = `blockCapture` || the window was already secure before attach ||
+   * FLAG_SECURE that the host set is kept, whether it was set before or after attach. The platform cannot tell who
+   * set a flag, so if the host sets it while an option here already has, it is cleared when that option is turned off
+   * or, for `obscureWhileCaptured`, when the recording ends; set it again afterwards.
+   *
+   * - Effective FLAG_SECURE = `blockCapture` || the host made the window secure ||
    *   (`obscureWhileCaptured` && a screen recording is visible, Android 15+).
    * - `obscureAppSwitcher`: Android 13+ uses `setRecentsScreenshotEnabled(false)`. Below 13 it is reported
    *   applied only when `blockCapture` is on (FLAG_SECURE already hides Recents), else `obscureAppSwitcher:apiLevel`.
+   *   That setting has no getter: turning the option off enables the Recents screenshot even if the host had
+   *   disabled it before.
    * - `obscureWhileCaptured`: Android 15+ uses the screen-recording callback. Below 15 it is reported applied
    *   only when `blockCapture` is on (FLAG_SECURE covers every recording), else `obscureWhileCaptured:apiLevel`.
    * - No attached activity: requested options are reported as `<option>:noActivity` and re-applied by [attachActivity].
@@ -242,37 +298,76 @@ class MobileHardeningKit internal constructor(
     return applyScreenProtection()
   }
 
+  /**
+   * Applies [protection] to the attached activity window and reports what was actually applied. Opt-in;
+   * [InteractionProtection.OFF] and [detachActivity] put back the values from before the request. Without an
+   * activity the request is applied by [attachActivity]. Call from the main thread.
+   *
+   * If the host sets a value that an option here has already set, turning the option off clears it, because the
+   * platform cannot tell who set it.
+   *
+   * - `hideOverlays`: Android 12+; `hideOverlays:permission` when the host manifest removes the merged permission.
+   *   `overlaysHidden` means that the window asks for it; the app cannot see whether the system complies. On some
+   *   Android 14 releases an overlay stays visible for a few seconds after a rotation that recreates the activity.
+   *   Add `filterObscuredTouches` to drop taps under it.
+   * - `filterObscuredTouches`: only touches at a fully covered point are dropped, not partially obscured windows.
+   * - `restrictAccessibility`: Android 14+; blocks injected gestures from Android 16. Services decide themselves
+   *   whether they declare to be accessibility tools, so a malicious one can still pass. Password managers and
+   *   automation apps lose access to the window. Screenshots by a service are not blocked; combine it with
+   *   [ScreenProtection.blockCapture].
+   *
+   * Dialogs and other separate windows are not covered. Independent of [setScreenProtection].
+   */
+  fun setInteractionProtection(protection: InteractionProtection): InteractionProtectionState =
+    interactionProtector.set(protection)
+
   /** Binds the host activity for window protection and capture callbacks. */
   fun attachActivity(target: Activity) {
+    if (activity != null && activity !== target) unbindActivity()
     activity = target
-    originalSecureFlag =
-      (target.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+    focusWait?.watch(target)
     applyScreenProtection()
+    interactionProtector.attach(target)
     if (listener != null) registerScreenshotCallback(target)
     monitor?.onAttach(target)
   }
 
-  /** Unbinds the activity and restores its original FLAG_SECURE and Recents state. */
+  /** Unbinds the activity and undoes this library's changes to FLAG_SECURE, Recents and interaction protection. */
   fun detachActivity() {
+    unbindActivity()
+    focusWait?.end()
+  }
+
+  /**
+   * Same as [detachActivity], but does nothing if another activity has been attached since. Call it in `onDestroy`
+   * when activities share one instance: Android destroys the previous activity after the next one has started.
+   */
+  fun detachActivity(target: Activity) {
+    if (activity === target) detachActivity()
+  }
+
+  private fun unbindActivity() {
+    interactionProtector.detach()
     monitor?.onDetach()
     unregisterScreenshotCallback()
     unregisterRecordingCallback()
     activity?.let { target ->
       if (recentsOverridden) setRecentsScreenshotEnabled(target, true)
-      originalSecureFlag?.let { setSecure(target, it) }
+      setSecure(target, false)
     }
     recentsOverridden = false
-    originalSecureFlag = null
     activity = null
   }
 
   /**
    * Starts delivering external-display changes, screenshot events (Android 14+) and screen-recording
-   * state (Android 15+) to [target].
+   * state (Android 15+) to [target]. Only changes are delivered for displays; [snapshot] reports one that is
+   * already connected.
    */
   fun startObserving(target: HardeningSignalListener) {
     listener = target
     displayManager.registerDisplayListener(this, null)
+    deliveredDisplayCount = presentationDisplayCount()
     activity?.let(::registerScreenshotCallback)
     // A fresh registration already emits its initial state; replay only for an existing one.
     val recordingAlreadyRegistered = recordingCallback != null
@@ -284,6 +379,9 @@ class MobileHardeningKit internal constructor(
    * Starts the runtime integrity monitor: re-checks on an interval and on resume and delivers only new,
    * changed or cleared findings to [listener] on the main thread. Replaces a running monitor. Independent of
    * [startObserving]. Call from the main thread.
+   *
+   * A pass that fails is skipped: earlier findings stay as they were, no event is sent for it, and later passes
+   * continue. Only a log warning shows it. A finding also stays while the files behind its check cannot be read.
    */
   fun startMonitoring(
     config: IntegrityMonitorConfig,
@@ -291,8 +389,10 @@ class MobileHardeningKit internal constructor(
     hardeningConfig: HardeningConfig = HardeningConfig()
   ) {
     stopMonitoring()
-    monitor = IntegrityMonitor(config, monitorEnv(), listener) { tier ->
-      if (tier == IntegrityTier.FULL) snapshot(hardeningConfig) else runtimeSignals()
+    val unreadable = mutableSetOf<String>()
+    monitor = IntegrityMonitor(config, monitorEnv(), listener, unreadable) { tier ->
+      unreadable.clear()
+      if (tier == IntegrityTier.FULL) collect(hardeningConfig, unreadable::add) else runtimeSignals(unreadable::add)
     }.also { it.start(activity) }
   }
 
@@ -316,15 +416,18 @@ class MobileHardeningKit internal constructor(
   }
 
   /** The runtime-attach tier (instrumentation, debugger); the monitor runs it alone on its interval. */
-  internal fun runtimeSignals(): List<HardeningSignal> = listOfNotNull(instrumentationSignal(), debuggerSignal())
+  internal fun runtimeSignals(unreadable: (String) -> Unit = {}): List<HardeningSignal> =
+    listOfNotNull(instrumentationSignal(unreadable), debuggerSignal(unreadable))
 
-  private fun rootSignal(): HardeningSignal? {
+  private fun rootSignal(unreadable: (String) -> Unit): HardeningSignal? {
     val artifacts = ROOT_PATHS.filter(files::exists)
     val testKeys = Build.TAGS?.contains("test-keys") == true
     val managerPackages = runCatching { packageEvidence.managerPackages() }.getOrDefault(emptySet())
     val hasMagiskManager = "com.topjohnwu.magisk" in managerPackages
     val hasAnyManager = managerPackages.isNotEmpty()
-    val markers = mountMarkers()
+    val mounts = mountMarkers()
+    if (mounts == null) unreadable("mountinfo")
+    val markers = mounts.orEmpty()
     val techniques = listOfNotNull(
       "paths".takeIf { artifacts.isNotEmpty() },
       "buildTags".takeIf { testKeys },
@@ -342,9 +445,9 @@ class MobileHardeningKit internal constructor(
     return signal(HardeningSignalType.ROOT, details)
   }
 
-  /** Marker keywords found in the root, mount-point, filesystem-type and source fields of `/proc/self/mountinfo`. */
-  private fun mountMarkers(): List<String> {
-    val rows = runCatching { files.readLines("/proc/self/mountinfo") }.getOrDefault(emptyList()).map { row ->
+  /** Marker keywords found in the root, mount-point, filesystem-type and source fields of `/proc/self/mountinfo`; null if unreadable. */
+  private fun mountMarkers(): List<String>? {
+    val rows = (runCatching { files.readLines("/proc/self/mountinfo") }.getOrNull() ?: return null).map { row ->
       val fields = row.trim().lowercase().split(WHITESPACE)
       val separator = fields.indexOf("-")
       fields.drop(3).take(2) + if (separator >= 0) fields.drop(separator + 1).take(2) else emptyList()
@@ -352,22 +455,16 @@ class MobileHardeningKit internal constructor(
     return MOUNT_MARKERS.filter { marker -> rows.any { fields -> fields.any { it.contains(marker) } } }.take(8)
   }
 
-  private class Mapping(val perms: String, val path: String)
-
-  private fun readMappings(): List<Mapping> =
-    runCatching { files.readLines("/proc/self/maps") }.getOrDefault(emptyList()).mapNotNull { row ->
-      val columns = row.trim().split(WHITESPACE, limit = 6)
-      if (columns.size < 2) null else Mapping(columns[1], columns.getOrElse(5) { "" }.removeSuffix(" (deleted)"))
-    }
-
   private fun threadNames(): List<String> = runCatching {
     files.list("/proc/self/task").mapNotNull { tid ->
       runCatching { files.readLines("/proc/self/task/$tid/comm").firstOrNull()?.trim() }.getOrNull()
     }
   }.getOrDefault(emptyList()).distinct()
 
-  private fun instrumentationSignal(): HardeningSignal? {
-    val mappings = readMappings()
+  private fun instrumentationSignal(unreadable: (String) -> Unit): HardeningSignal? {
+    val readMappings = runCatching { files.mappings() }.getOrNull()
+    if (readMappings == null) listOf("maps", "memfdExec", "artSegments").forEach(unreadable)
+    val mappings = readMappings.orEmpty()
     val mapPaths = mappings.map { it.path.substringAfterLast('/') }.filter { name ->
       HOOK_TERMS.any(name.lowercase()::contains)
     }.distinct()
@@ -394,7 +491,10 @@ class MobileHardeningKit internal constructor(
     return signal(
       HardeningSignalType.INSTRUMENTATION,
       mapOf(
-        "artifacts" to (mapPaths + memfdPaths + threadArtifacts).distinct().map { it.take(MAX_ARTIFACT_LENGTH) }.take(8),
+        "artifacts" to (mapPaths + memfdPaths + threadArtifacts).distinct().map {
+          // Half a surrogate pair is not valid text and would not survive the platform channel.
+          it.take(MAX_ARTIFACT_LENGTH).dropLastWhile(Char::isHighSurrogate)
+        }.take(8),
         "tracerPort" to (port ?: 0),
         "anonRwxCount" to anonRwx,
         "artTextSegments" to artSegments,
@@ -403,20 +503,21 @@ class MobileHardeningKit internal constructor(
     )
   }
 
-  private fun debuggerSignal(): HardeningSignal? {
+  private fun debuggerSignal(unreadable: (String) -> Unit): HardeningSignal? {
     val connected = Debug.isDebuggerConnected()
     val jdwp = connected || Debug.waitingForDebugger()
     val traced = runCatching {
       files.readLines("/proc/self/status").first { it.startsWith("TracerPid:") }
         .substringAfter(':').trim().toLong() != 0L
-    }.getOrDefault(false)
-    if (!jdwp && !traced) return null
+    }.getOrNull()
+    if (traced == null) unreadable("tracerPid")
+    if (!jdwp && traced != true) return null
     return signal(
       HardeningSignalType.DEBUGGER_ATTACH,
       mapOf(
         "debuggerConnected" to connected,
-        "tracerPid" to traced,
-        "techniques" to listOfNotNull("jdwp".takeIf { jdwp }, "tracerPid".takeIf { traced })
+        "tracerPid" to (traced == true),
+        "techniques" to listOfNotNull("jdwp".takeIf { jdwp }, "tracerPid".takeIf { traced == true })
       )
     )
   }
@@ -474,12 +575,19 @@ class MobileHardeningKit internal constructor(
   private fun applyWindowFlag() {
     val target = activity ?: return
     val whileRecording = protection.obscureWhileCaptured && recordingVisible
-    setSecure(target, protection.blockCapture || originalSecureFlag == true || whileRecording)
+    setSecure(target, protection.blockCapture || whileRecording)
   }
 
+  /** Adds FLAG_SECURE only when it is missing, and clears it only when this class added it. */
   private fun setSecure(target: Activity, secure: Boolean) {
-    if (secure) target.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-    else target.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    val flag = WindowManager.LayoutParams.FLAG_SECURE
+    if (secure && target.window.attributes.flags and flag == 0) {
+      target.window.addFlags(flag)
+      addedSecureFlag = true
+    } else if (!secure && addedSecureFlag) {
+      target.window.clearFlags(flag)
+      addedSecureFlag = false
+    }
   }
 
   @TargetApi(33)
@@ -555,8 +663,11 @@ class MobileHardeningKit internal constructor(
     .getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
     .count { it.displayId != 0 }
 
-  private fun emitExternalDisplayState() {
+  /** The platform also calls back for the built-in display, for example on rotation; only a new count is a change. */
+  private fun emitExternalDisplayChange() {
     val count = presentationDisplayCount()
+    if (count == deliveredDisplayCount) return
+    deliveredDisplayCount = count
     listener?.onSignal(
       signal(HardeningSignalType.EXTERNAL_DISPLAY, mapOf("connected" to (count > 0), "displayCount" to count))
     )
@@ -581,9 +692,9 @@ class MobileHardeningKit internal constructor(
     val GLIB_THREADS = setOf("gmain", "gdbus")
   }
 
-  override fun onDisplayAdded(displayId: Int) = emitExternalDisplayState()
-  override fun onDisplayRemoved(displayId: Int) = emitExternalDisplayState()
-  override fun onDisplayChanged(displayId: Int) = emitExternalDisplayState()
+  override fun onDisplayAdded(displayId: Int) = emitExternalDisplayChange()
+  override fun onDisplayRemoved(displayId: Int) = emitExternalDisplayChange()
+  override fun onDisplayChanged(displayId: Int) = emitExternalDisplayChange()
 }
 
 /** Filesystem reads used by detectors; replaceable in tests. */

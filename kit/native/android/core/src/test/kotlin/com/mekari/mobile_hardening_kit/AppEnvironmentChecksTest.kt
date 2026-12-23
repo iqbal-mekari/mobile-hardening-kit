@@ -28,6 +28,8 @@ private class FakeAppEnvironment(
   private val appProcess: String = PKG,
   private val components: Set<String> = emptySet(),
   private val managed: Boolean? = false,
+  private val maps: List<Mapping> = listOf(Mapping("r-xp", "/data/app/$PKG-1/lib/arm64/libapp.so")),
+  private val libraries: Array<String>? = null,
   private val failing: Set<String> = emptySet()
 ) : AppEnvironment {
   override val packageName = PKG
@@ -38,11 +40,14 @@ private class FakeAppEnvironment(
     it.dataDir = dataDir
     it.flags = flags
     it.processName = appProcess
+    it.sharedLibraryFiles = libraries
   })
   override fun packagesForUid(uid: Int) = value("packages", owned)
   override fun processName() = value("process", process)
   override fun componentProcessNames() = value("components", components)
   override fun isManagedProfile() = value("managed", managed)
+  override fun mappings() = value("maps", maps)
+  override fun isSystemPackage(name: String): Boolean? = name == "com.vendor.system"
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -108,6 +113,21 @@ class AppEnvironmentChecksTest {
     assertEquals("sandbox_mismatch", two.reason)
   }
 
+  @Test fun foreignCodeIsOneIndicatorAmongTheOthers() {
+    val hostCode = listOf(Mapping("r-xp", "/data/app/~~a==/com.other.host-b==/lib/arm64/libhook.so"))
+    val alone = virtualHost(FakeAppEnvironment(maps = hostCode))
+    assertEquals(IntegrityCheckOutcome.NOT_DETECTED, alone.outcome)
+    assertEquals("single_weak_indicator", alone.reason)
+    assertEquals(listOf("foreign_code"), alone.evidence["indicators"])
+    val hosted = virtualHost(FakeAppEnvironment(maps = hostCode, dataDir = "/data/data/com.other.host/v/$PKG"))
+    assertEquals(IntegrityCheckOutcome.OBSERVED, hosted.outcome)
+    assertEquals(mapOf("indicators" to listOf("data_dir", "foreign_code")), hosted.evidence)
+    val library = arrayOf("/data/app/~~a==/com.other.host-b==/base.apk")
+    assertEquals("sandbox_consistent", virtualHost(FakeAppEnvironment(maps = hostCode, libraries = library)).reason)
+    val system = listOf(Mapping("r-xp", "/data/app/com.vendor.system-1/a.so"))
+    assertEquals("sandbox_consistent", virtualHost(FakeAppEnvironment(maps = system)).reason)
+  }
+
   @Test fun declaredProcessNamesAreLegitimate() {
     for (environment in listOf(
       FakeAppEnvironment(process = "$PKG:remote"),
@@ -127,6 +147,8 @@ class AppEnvironmentChecksTest {
       FakeAppEnvironment(owned = emptyList()),
       FakeAppEnvironment(process = null),
       FakeAppEnvironment(failing = setOf("packages")),
+      FakeAppEnvironment(maps = emptyList()),
+      FakeAppEnvironment(failing = setOf("maps")),
       FakeAppEnvironment(process = "com.other", failing = setOf("components"))
     )) {
       val check = virtualHost(environment)
@@ -176,6 +198,9 @@ class AppEnvironmentChecksTest {
     shadowOf(context.packageManager).setPackagesForUid(environment.uid(), context.packageName)
     assertEquals(listOf(context.packageName), environment.packagesForUid(environment.uid()))
     assertNull(environment.packagesForUid(987_654))
+    assertNull(environment.isSystemPackage("com.absent.one"))
+    val maps = platform(FakeFiles(contents = mapOf("/proc/self/maps" to listOf("1-2 r-xp 0 0:0 1 /a.so")))).mappings()
+    assertEquals("/a.so", maps.single().path)
   }
 
   @Test fun platformComponentProcessNamesComeFromTheManifest() {

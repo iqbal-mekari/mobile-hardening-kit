@@ -1,6 +1,7 @@
 package com.mekari.mobile_hardening_kit
 
 import android.app.Activity
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Looper
 import android.provider.Settings
@@ -27,6 +28,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowDisplayManager
 import org.robolectric.util.ReflectionHelpers
 
@@ -65,6 +70,18 @@ private class RecordingSink : EventChannel.EventSink {
     throw AssertionError("unexpected error $errorCode")
 
   override fun endOfStream() = Unit
+}
+
+/** Robolectric does not model presentation categories; treat every display as a presentation candidate. */
+@Implements(DisplayManager::class)
+class PresentationDisplayManagerShadow : ShadowDisplayManager() {
+  @RealObject
+  private lateinit var manager: DisplayManager
+
+  @Implementation
+  @Suppress("UNUSED_PARAMETER", "DEPRECATION")
+  fun getDisplays(category: String?): Array<android.view.Display> =
+    Shadow.directlyOn(manager, DisplayManager::class.java).getDisplays(null)
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -240,6 +257,7 @@ class MobileHardeningKitPluginTest {
   }
 
   @Test
+  @Config(shadows = [PresentationDisplayManagerShadow::class])
   fun eventStreamDeliversDisplayChangesUntilCancelled() {
     val sink = RecordingSink()
     plugin.onListen(null, sink)
@@ -391,9 +409,87 @@ class MobileHardeningKitPluginTest {
       "android.signer.matches_expected", "android.install_source.matches_expected",
       "android.native_libraries.match_expected", "ios.bundled_images.match_expected",
       "android.debuggable", "android.app.virtual_host", "android.app.secondary_profile",
-      "ios.signing_identity.matches_expected"
+      "ios.signing_identity.matches_expected", "android.accessibility.control_risk", "android.signer.apk_consistent"
     ), checks.map { it["id"] })
     assertTrue(report["signals"] is List<*>)
+    assertFalse(report.containsKey("challenge"))
+    assertTrue(report["payload"] is String)
+  }
+
+  @Test
+  fun reportEchoesTheChallengeAndHashesThePayload() {
+    val challenge = "server-nonce_0123456789"
+    val report = callAsync("report", mapOf("challenge" to challenge)).success as Map<*, *>
+    assertEquals(challenge, report["challenge"])
+    val payload = report["payload"] as String
+    val json = org.json.JSONObject(payload)
+    assertEquals(challenge, json.getString("challenge"))
+    assertEquals(report["observedAt"], json.getString("observedAt"))
+    assertFalse(json.has("payload") || json.has("payloadSha256"))
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(payload.toByteArray())
+    assertEquals(java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(digest), report["payloadSha256"])
+  }
+
+  @Test
+  fun engineDetachCancelsAReportThatWaitsForFocus() {
+    val activity = Robolectric.buildActivity(Activity::class.java).setup().windowFocusChanged(false).get()
+    attach(activity)
+    val waiting = call("report")
+    shadowOf(Looper.getMainLooper()).idle()
+    assertFalse(waiting.succeeded)
+    assertEquals("report_busy", call("report").errorCode)
+    plugin.onDetachedFromEngine(mock(FlutterPlugin.FlutterPluginBinding::class.java))
+    assertEquals("report_cancelled", waiting.errorCode)
+    shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(5))
+    assertFalse("answered once", waiting.succeeded)
+  }
+
+  @Test
+  fun activityDetachAnswersAReportThatWaitsForFocus() {
+    val activity = Robolectric.buildActivity(Activity::class.java).setup().windowFocusChanged(false).get()
+    attach(activity)
+    val waiting = call("report")
+    plugin.onDetachedFromActivityForConfigChanges()
+    val deadline = System.nanoTime() + 10_000_000_000L
+    while (!waiting.succeeded && System.nanoTime() < deadline) {
+      shadowOf(Looper.getMainLooper()).idle()
+      Thread.sleep(5)
+    }
+    val checks = (waiting.success as Map<*, *>)["checks"] as List<*>
+    assertEquals("app_not_active", (checks.first() as Map<*, *>)["reason"])
+    assertTrue(callAsync("report").succeeded)
+  }
+
+  @Test
+  fun invalidChallengeHasItsOwnErrorAndDoesNotBlockTheNextReport() {
+    for (challenge in listOf("short", "a".repeat(129), "a".repeat(16) + "=", 7, listOf("a".repeat(16)))) {
+      assertEquals("invalid_challenge", call("report", mapOf("challenge" to challenge)).errorCode)
+    }
+    assertTrue(callAsync("report", mapOf("challenge" to null)).succeeded)
+  }
+
+  @Test
+  @Config(sdk = [34])
+  fun interactionProtectionMapsArgumentsAndActivityLifecycle() {
+    shadowOf(context).grantPermissions("android.permission.HIDE_OVERLAY_WINDOWS")
+    val all = mapOf("hideOverlays" to true, "filterObscuredTouches" to true, "restrictAccessibility" to true)
+    fun state(applied: Boolean, vararg unavailable: String) = mapOf(
+      "overlaysHidden" to applied, "obscuredTouchesFiltered" to applied, "accessibilityRestricted" to applied,
+      "unavailable" to unavailable.toList()
+    )
+    assertEquals(
+      state(false, "hideOverlays:noActivity", "filterObscuredTouches:noActivity", "restrictAccessibility:noActivity"),
+      call("setInteractionProtection", all).success
+    )
+    val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+    attach(activity)
+    assertTrue(activity.window.decorView.filterTouchesWhenObscured)
+    assertEquals(state(true), call("setInteractionProtection", all).success)
+    plugin.onDetachedFromActivity()
+    assertFalse(activity.window.decorView.filterTouchesWhenObscured)
+    attach(activity)
+    assertEquals(state(false), call("setInteractionProtection").success)
+    assertFalse(activity.window.decorView.filterTouchesWhenObscured)
   }
 
   @Test
@@ -523,6 +619,7 @@ class MobileHardeningKitPluginTest {
       "report_busy" to "report_busy",
       "report_cancelled" to "report_cancelled",
       "invalid_baseline" to "invalid_baseline",
+      "invalid_challenge" to "invalid_challenge",
       "unexpected" to "report_failed"
     )
     for ((message, expectedCode) in failures) {

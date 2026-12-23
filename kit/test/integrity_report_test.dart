@@ -69,7 +69,21 @@ void main() {
         'reason': 'platform',
         'evidence': <Object?, Object?>{},
       },
+      <Object?, Object?>{
+        'id': 'android.accessibility.control_risk',
+        'outcome': 'unsupported',
+        'reason': 'platform',
+        'evidence': <Object?, Object?>{},
+      },
+      <Object?, Object?>{
+        'id': 'android.signer.apk_consistent',
+        'outcome': 'unsupported',
+        'reason': 'platform',
+        'evidence': <Object?, Object?>{},
+      },
     ],
+    'payload': '{}',
+    'payloadSha256': 'A' * 43,
   };
 
   test('decodes explicit outcomes without collapsing unavailable', () {
@@ -316,7 +330,7 @@ void main() {
     ];
     expect(report.signals.first.metadata['items'], expected);
     expect(report.checks.first.evidence['items'], expected);
-    expect(report.checks, hasLength(8));
+    expect(report.checks, hasLength(10));
     expect(() => report.signals.clear(), throwsUnsupportedError);
     expect(() => report.checks.clear(), throwsUnsupportedError);
     expect(() => report.signals.first.metadata.clear(), throwsUnsupportedError);
@@ -357,6 +371,8 @@ void main() {
       observedAt: DateTime.utc(2026, 11, 6),
       signals: signals,
       checks: checks,
+      payload: '{}',
+      payloadSha256: 'A' * 43,
     );
     (nested.single! as Map<String, Object>)['matched'] = false;
     nested.clear();
@@ -409,7 +425,7 @@ void main() {
     ),
     ('missing checks', <Object?>[], <Object?>[]),
     ('non-map signal', <Object?>['root'], reportMap('observed')['checks']),
-    ('non-map check', <Object?>[], List<Object?>.filled(8, null)),
+    ('non-map check', <Object?>[], List<Object?>.filled(10, null)),
   ]) {
     test('rejects report collections with $label', () {
       final raw = reportMap('observed')
@@ -722,5 +738,107 @@ void main() {
     ((raw['checks']! as List<Object?>).last! as Map<Object?, Object?>)['id'] =
         'android.location.mock';
     expect(() => IntegrityReport.fromMap(raw), throwsFormatException);
+  });
+
+  group('challenge and payload', () {
+    final challenge = 'Aa0_-' * 4;
+
+    test('sends the challenge and exposes payload and hash', () async {
+      Map<Object?, Object?>? sent;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        sent = call.arguments! as Map<Object?, Object?>;
+        return reportMap('observed')
+          ..['challenge'] = challenge
+          ..['payload'] = '{"challenge":"x"}'
+          ..['payloadSha256'] = '_-' * 21 + 'a';
+      });
+      final report = await MobileHardeningKit().report(challenge: challenge);
+      expect(sent!['challenge'], challenge);
+      expect(report.challenge, challenge);
+      expect(report.payload, '{"challenge":"x"}');
+      expect(report.payloadSha256, '_-' * 21 + 'a');
+    });
+
+    test('omits an absent challenge', () async {
+      Map<Object?, Object?>? sent;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        sent = call.arguments! as Map<Object?, Object?>;
+        return reportMap('observed');
+      });
+      final report = await MobileHardeningKit().report();
+      expect(sent!.containsKey('challenge'), isFalse);
+      expect(report.challenge, isNull);
+    });
+
+    test('accepts the length limits', () async {
+      for (final value in <String>['a' * 16, 'a' * 128]) {
+        messenger.setMockMethodCallHandler(
+          channel,
+          (_) async => reportMap('observed')
+            ..['challenge'] = value
+            ..['payload'] = 'p' * 262144,
+        );
+        final report = await MobileHardeningKit().report(challenge: value);
+        expect(report.challenge, value);
+      }
+    });
+
+    test('rejects an invalid challenge before the channel call', () async {
+      var calls = 0;
+      messenger.setMockMethodCallHandler(channel, (_) async {
+        calls++;
+        return reportMap('observed');
+      });
+      for (final value in <String>[
+        '',
+        'a' * 15,
+        'a' * 129,
+        '${'a' * 16}=',
+        '${'a' * 16}\n',
+      ]) {
+        await expectLater(
+          MobileHardeningKit().report(challenge: value),
+          throwsFormatException,
+        );
+      }
+      expect(calls, 0);
+    });
+
+    test('requires the reply challenge to equal the requested one', () {
+      for (final (requested, reply) in <(String?, Object?)>[
+        (challenge, null),
+        (challenge, 'b' * 20),
+        (null, challenge),
+      ]) {
+        final raw = reportMap('observed');
+        if (reply != null) raw['challenge'] = reply;
+        expect(
+          () => IntegrityReport.fromMap(raw, challenge: requested),
+          throwsFormatException,
+        );
+      }
+      expect(
+        () => IntegrityReport.fromMap(
+          reportMap('observed')..['challenge'] = null,
+        ),
+        throwsFormatException,
+      );
+    });
+
+    for (final (field, value) in <(String, Object?)>[
+      ('payload', null),
+      ('payload', 1),
+      ('payload', 'p' * 262145),
+      ('payloadSha256', null),
+      ('payloadSha256', 'A' * 42),
+      ('payloadSha256', 'A' * 44),
+      ('payloadSha256', '${'A' * 42}='),
+      ('payloadSha256', '${'A' * 42}+'),
+    ]) {
+      test('rejects invalid $field #${'$value'.hashCode}', () {
+        final raw = reportMap('observed')..[field] = value;
+        expect(() => IntegrityReport.fromMap(raw), throwsFormatException);
+      });
+    }
   });
 }

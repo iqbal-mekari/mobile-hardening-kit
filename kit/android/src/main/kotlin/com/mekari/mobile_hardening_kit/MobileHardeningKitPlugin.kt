@@ -105,18 +105,23 @@ class MobileHardeningKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
           val baseline = IntegrityBaseline(
             strings("androidInstallerPackages"), digests, strings("iosBundledImages"), strings("iosTeamIdentifiers")
           )
+          val challenge = args["challenge"]
+          if (challenge != null && challenge !is String) {
+            result.error("invalid_challenge", "The challenge must be a string.", null)
+            return
+          }
           if (pendingReportResult != null) {
             result.error("report_busy", "An integrity report is already running.", null)
             return
           }
           pendingReportResult = result
-          kit.report(config, baseline) { outcome ->
+          kit.report(config, baseline, challenge) { outcome ->
             if (pendingReportResult !== result) return@report
             pendingReportResult = null
             outcome.fold(
               { result.success(it.toMap()) },
               { error -> result.error(
-                when (error.message) { "report_busy" -> "report_busy"; "report_cancelled" -> "report_cancelled"; "invalid_baseline" -> "invalid_baseline"; else -> "report_failed" },
+                when (error.message) { "report_busy" -> "report_busy"; "report_cancelled" -> "report_cancelled"; "invalid_baseline" -> "invalid_baseline"; "invalid_challenge" -> "invalid_challenge"; else -> "report_failed" },
                 error.message, null
               ) }
             )
@@ -131,6 +136,15 @@ class MobileHardeningKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
             blockCapture = call.argument<Boolean>("blockCapture") ?: false,
             obscureWhileCaptured = call.argument<Boolean>("obscureWhileCaptured") ?: false,
             obscureAppSwitcher = call.argument<Boolean>("obscureAppSwitcher") ?: false
+          )
+        ).toMap()
+      )
+      "setInteractionProtection" -> result.success(
+        kit.setInteractionProtection(
+          InteractionProtection(
+            hideOverlays = call.argument<Boolean>("hideOverlays") ?: false,
+            filterObscuredTouches = call.argument<Boolean>("filterObscuredTouches") ?: false,
+            restrictAccessibility = call.argument<Boolean>("restrictAccessibility") ?: false
           )
         ).toMap()
       )
@@ -184,8 +198,8 @@ class MobileHardeningKitPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
   override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
     pendingReportResult?.error("report_cancelled", "Plugin detached from engine.", null)
     pendingReportResult = null
-    kit.detachActivity()
     kit.cancelReports()
+    kit.detachActivity()
     kit.stopObserving()
     kit.stopMonitoring()
     worker?.shutdown()

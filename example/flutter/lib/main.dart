@@ -86,6 +86,9 @@ class _SignalExplorerPageState extends State<SignalExplorerPage> {
   bool _checking = false;
   bool _protectionEnabled = false;
   List<String> _protectionUnavailable = const <String>[];
+  InteractionProtection _interaction = InteractionProtection.off;
+  InteractionProtectionState? _interactionState;
+  bool _interactionPending = false;
   bool _kitSnapshotAvailable = false;
   String _policy = 'or';
   Object? _error;
@@ -221,6 +224,47 @@ class _SignalExplorerPageState extends State<SignalExplorerPage> {
     }
   }
 
+  Future<void> _applyInteraction(InteractionProtection requested) async {
+    final previous = _interaction;
+    setState(() {
+      _interaction = requested;
+      _interactionPending = true;
+    });
+    try {
+      final state = await _kit.setInteractionProtection(requested);
+      if (mounted) setState(() => _interactionState = state);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _interaction = previous;
+          _error = error;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _interactionPending = false);
+    }
+  }
+
+  Widget _interactionTile({
+    required String option,
+    required String title,
+    required String detail,
+    required bool value,
+    required bool? applied,
+    required InteractionProtection Function(bool) toggled,
+  }) => SwitchListTile(
+    key: ValueKey<String>('interaction-$option'),
+    contentPadding: EdgeInsets.zero,
+    title: Text(title),
+    subtitle: Text(
+      applied == null ? detail : '$detail Applied: ${applied ? 'yes' : 'no'}.',
+    ),
+    value: value,
+    onChanged: _checking || _interactionPending
+        ? null
+        : (enabled) => _applyInteraction(toggled(enabled)),
+  );
+
   Future<void> _checkSample() async {
     if (_checking) return;
     setState(() {
@@ -303,6 +347,9 @@ class _SignalExplorerPageState extends State<SignalExplorerPage> {
     _integritySubscription?.cancel();
     if (_protectionEnabled) {
       unawaited(_kit.setScreenProtection(ScreenProtection.off));
+    }
+    if (_interaction != InteractionProtection.off) {
+      unawaited(_kit.setInteractionProtection(InteractionProtection.off));
     }
     super.dispose();
   }
@@ -410,6 +457,56 @@ class _SignalExplorerPageState extends State<SignalExplorerPage> {
         ),
         const Divider(height: 32),
         ..._integritySection(context),
+        const Divider(height: 32),
+        Text(
+          'Interaction protection',
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+        const Text(
+          'Opt-in and best-effort. The applied state comes from the platform.',
+        ),
+        _interactionTile(
+          option: 'hideOverlays',
+          title: 'Hide overlay windows',
+          detail: 'Android 12+.',
+          value: _interaction.hideOverlays,
+          applied: _interactionState?.overlaysHidden,
+          toggled: (enabled) => InteractionProtection(
+            hideOverlays: enabled,
+            filterObscuredTouches: _interaction.filterObscuredTouches,
+            restrictAccessibility: _interaction.restrictAccessibility,
+          ),
+        ),
+        _interactionTile(
+          option: 'filterObscuredTouches',
+          title: 'Filter obscured touches',
+          detail: 'Android only.',
+          value: _interaction.filterObscuredTouches,
+          applied: _interactionState?.obscuredTouchesFiltered,
+          toggled: (enabled) => InteractionProtection(
+            hideOverlays: _interaction.hideOverlays,
+            filterObscuredTouches: enabled,
+            restrictAccessibility: _interaction.restrictAccessibility,
+          ),
+        ),
+        _interactionTile(
+          option: 'restrictAccessibility',
+          title: 'Restrict accessibility access',
+          detail: 'Android 14+.',
+          value: _interaction.restrictAccessibility,
+          applied: _interactionState?.accessibilityRestricted,
+          toggled: (enabled) => InteractionProtection(
+            hideOverlays: _interaction.hideOverlays,
+            filterObscuredTouches: _interaction.filterObscuredTouches,
+            restrictAccessibility: enabled,
+          ),
+        ),
+        if (_interactionState?.unavailable case final unavailable?
+            when unavailable.isNotEmpty)
+          Text(
+            'Unavailable: ${unavailable.join(', ')}',
+            key: const ValueKey<String>('interaction-unavailable'),
+          ),
         const Divider(height: 32),
         Text(
           'Play Integrity sample',

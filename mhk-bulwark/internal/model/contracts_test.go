@@ -22,7 +22,7 @@ func TestOutcomeTaxonomyIsClosed(t *testing.T) {
 
 func TestRuntimeReportRequiresCanonicalChecksAndKnownSignals(t *testing.T) {
 	now := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
-	ids := []string{"android.signer.matches_expected", "android.install_source.matches_expected", "android.native_libraries.match_expected", "ios.bundled_images.match_expected", "android.debuggable", "android.app.virtual_host", "android.app.secondary_profile", "ios.signing_identity.matches_expected"}
+	ids := []string{"android.signer.matches_expected", "android.install_source.matches_expected", "android.native_libraries.match_expected", "ios.bundled_images.match_expected", "android.debuggable", "android.app.virtual_host", "android.app.secondary_profile", "ios.signing_identity.matches_expected", "android.accessibility.control_risk", "android.signer.apk_consistent"}
 	r := RuntimeReport{Schema: RuntimeReportSchema, ObservedAt: now}
 	for _, id := range ids {
 		r.Checks = append(r.Checks, RuntimeCheck{ID: id, Outcome: NotConfigured, Reason: "baseline_absent", Evidence: map[string]any{}})
@@ -185,7 +185,7 @@ func TestJobRequestAcceptsClosedSupportedOptions(t *testing.T) {
 func TestLabEvidenceRequiresActualSourceAndBoundHostArtifact(t *testing.T) {
 	now := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
 	e := LabEvidence{Schema: LabEvidenceSchema, SessionID: "00000000000000000000000000000001", Sequence: 1, ArtifactSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Action: "report", Source: "actual_kit_report", ObservedAt: now, Restoration: "not_required", HostBinding: &LabHostBinding{ArtifactSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", VerifiedAt: now}}
-	for _, id := range []string{"android.signer.matches_expected", "android.install_source.matches_expected", "android.native_libraries.match_expected", "ios.bundled_images.match_expected", "android.debuggable", "android.app.virtual_host", "android.app.secondary_profile", "ios.signing_identity.matches_expected"} {
+	for _, id := range []string{"android.signer.matches_expected", "android.install_source.matches_expected", "android.native_libraries.match_expected", "ios.bundled_images.match_expected", "android.debuggable", "android.app.virtual_host", "android.app.secondary_profile", "ios.signing_identity.matches_expected", "android.accessibility.control_risk", "android.signer.apk_consistent"} {
 		e.Checks = append(e.Checks, RuntimeCheck{ID: id, Outcome: NotConfigured, Reason: "baseline_absent", Evidence: map[string]any{}})
 	}
 	if err := e.Validate(); err != nil {
@@ -199,7 +199,7 @@ func TestLabEvidenceRequiresActualSourceAndBoundHostArtifact(t *testing.T) {
 func TestLabEvidenceReportPerformanceBoundsAndActionScope(t *testing.T) {
 	now := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
 	e := LabEvidence{Schema: LabEvidenceSchema, SessionID: "0123456789abcdef0123456789abcdef", Sequence: 1, ArtifactSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Action: "report", Source: "actual_kit_report", ObservedAt: now, Restoration: "not_required"}
-	for _, id := range []string{"android.signer.matches_expected", "android.install_source.matches_expected", "android.native_libraries.match_expected", "ios.bundled_images.match_expected", "android.debuggable", "android.app.virtual_host", "android.app.secondary_profile", "ios.signing_identity.matches_expected"} {
+	for _, id := range []string{"android.signer.matches_expected", "android.install_source.matches_expected", "android.native_libraries.match_expected", "ios.bundled_images.match_expected", "android.debuggable", "android.app.virtual_host", "android.app.secondary_profile", "ios.signing_identity.matches_expected", "android.accessibility.control_risk", "android.signer.apk_consistent"} {
 		e.Checks = append(e.Checks, RuntimeCheck{ID: id, Outcome: NotConfigured, Reason: "baseline_absent", Evidence: map[string]any{}})
 	}
 	e.Performance = &ReportPerformance{ConsumerElapsedUS: 0, UIHeartbeatCount: 0, MaxUIHeartbeatGapUS: 0, HeartbeatIntervalUS: 16000}

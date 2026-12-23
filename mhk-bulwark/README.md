@@ -131,4 +131,6 @@ No raw host-file access, arbitrary host commands, MCP approval, or software inst
 
 ## Evidence boundaries
 
+Runtime reports, including lab evidence rows, may carry `challenge`, `payload` and `payloadSha256`. When present, Bulwark checks the hash, parses the payload strictly, and requires its content to match the signals and checks beside it. This shows that the row is intact; it does not prove that the findings are true. The lab does not issue challenges or verify attestation tokens.
+
 Catalog entries identify capabilities, implementation locations, prerequisites, limitations, and verification state. The [catalog guide](../docs/catalog/README.md) maps them to actual unit, build, simulator, or physical-device evidence and marks unexercised/unsupported cases. A result on one device or technique does not establish coverage of other devices or techniques. Static iOS signing compares artifact signing evidence; it is not an iOS runtime signer check. Android App Bundle upload-key evidence is distinct from the app-signing key used by Google Play. Artifact reconstruction is partial and cannot recover original Dart or Swift source in general.

@@ -80,13 +80,34 @@ const (
 
 var (
 	artifactIDPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
-	checkIDs             = map[string]bool{"android.signer.matches_expected": true, "android.install_source.matches_expected": true, "android.native_libraries.match_expected": true, "ios.bundled_images.match_expected": true, "android.debuggable": true, "android.app.virtual_host": true, "android.app.secondary_profile": true, "ios.signing_identity.matches_expected": true}
 	sessionNoncePattern  = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	appIDPattern         = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`)
 	referencePattern     = regexp.MustCompile(`^MAS[A-Z]{1,5}-[A-Z0-9-]{1,40}$`)
 	operatorLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$`)
 	signalNames          = map[string]bool{"root": true, "jailbreak": true, "instrumentation": true, "debuggerAttach": true, "signatureMismatch": true, "emulator": true, "accessibilityUnrecognized": true, "devModeEnabled": true, "screenCaptureActive": true, "screenshotTaken": true, "externalDisplay": true}
 )
+
+// runtimeCheckOrder is the exact wire order of a kit report's checks.
+var runtimeCheckOrder = []string{
+	"android.signer.matches_expected",
+	"android.install_source.matches_expected",
+	"android.native_libraries.match_expected",
+	"ios.bundled_images.match_expected",
+	"android.debuggable",
+	"android.app.virtual_host",
+	"android.app.secondary_profile",
+	"ios.signing_identity.matches_expected",
+	"android.accessibility.control_risk",
+	"android.signer.apk_consistent",
+}
+
+var checkIDs = func() map[string]bool {
+	ids := make(map[string]bool, len(runtimeCheckOrder))
+	for _, id := range runtimeCheckOrder {
+		ids[id] = true
+	}
+	return ids
+}()
 
 func validOutcome(o Outcome) bool {
 	switch o {
@@ -441,6 +462,7 @@ type RuntimeReport struct {
 	ObservedAt time.Time       `json:"observedAt"`
 	Signals    []RuntimeSignal `json:"signals"`
 	Checks     []RuntimeCheck  `json:"checks"`
+	RuntimeBinding
 }
 
 func (r RuntimeReport) Validate() error {
@@ -462,7 +484,7 @@ func (r RuntimeReport) Validate() error {
 	if len(seen) != len(checkIDs) {
 		return errors.New("runtime report must include all canonical checks")
 	}
-	return nil
+	return r.RuntimeBinding.validate(r)
 }
 
 type FileMetadata struct {
@@ -546,6 +568,7 @@ type LabEvidence struct {
 	Restoration    string             `json:"restoration"`
 	HostBinding    *LabHostBinding    `json:"host_binding,omitempty"`
 	Performance    *ReportPerformance `json:"performance,omitempty"`
+	RuntimeBinding
 }
 type ReportPerformance struct {
 	ConsumerElapsedUS   int64  `json:"consumer_elapsed_us"`
@@ -578,6 +601,9 @@ func (e LabEvidence) Validate() error {
 	if e.Performance != nil && (e.Performance.ConsumerElapsedUS < 0 || e.Performance.ConsumerElapsedUS > 900000000 || e.Performance.HeartbeatIntervalUS < 1000 || e.Performance.HeartbeatIntervalUS > 1000000 || e.Performance.UIHeartbeatCount > 1000000 || e.Performance.MaxUIHeartbeatGapUS < 0 || e.Performance.MaxUIHeartbeatGapUS > e.Performance.ConsumerElapsedUS) {
 		return errors.New("invalid report performance")
 	}
+	if e.RuntimeBinding != (RuntimeBinding{}) && e.Action != "report" {
+		return errors.New("report binding is only valid for report evidence")
+	}
 	switch {
 	case e.Source == "actual_kit_snapshot" && e.Action == "snapshot":
 		if e.Performance != nil {
@@ -597,7 +623,11 @@ func (e LabEvidence) Validate() error {
 		return nil
 	case e.Source == "actual_kit_report" && e.Action == "report":
 		r := RuntimeReport{Schema: RuntimeReportSchema, ObservedAt: e.ObservedAt, Signals: e.Signals, Checks: e.Checks}
-		return r.Validate()
+		if err := r.Validate(); err != nil {
+			return err
+		}
+		r.ObservedAt = time.Time{} // the row carries its collection time, not the report time
+		return e.RuntimeBinding.validate(r)
 	default:
 		return errors.New("lab evidence source does not match action")
 	}

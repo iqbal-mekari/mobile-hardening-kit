@@ -32,7 +32,8 @@ const (
 	reportRows = `[{"id":"android.signer.matches_expected","outcome":"not_configured","reason":"expected_signer_absent","evidence":{}},` +
 		`{"id":"android.install_source.matches_expected","outcome":"not_configured","reason":"installer_baseline_absent","evidence":{}},` +
 		`{"id":"android.native_libraries.match_expected","outcome":"not_configured","reason":"library_baseline_absent","evidence":{}},` +
-		`{"id":"ios.bundled_images.match_expected","outcome":"unsupported","reason":"platform","evidence":{}},{"id":"android.debuggable","outcome":"unsupported","reason":"platform","evidence":{}},{"id":"android.app.virtual_host","outcome":"unsupported","reason":"platform","evidence":{}},{"id":"android.app.secondary_profile","outcome":"unsupported","reason":"platform","evidence":{}},{"id":"ios.signing_identity.matches_expected","outcome":"unsupported","reason":"platform","evidence":{}}]`
+		`{"id":"ios.bundled_images.match_expected","outcome":"unsupported","reason":"platform","evidence":{}},{"id":"android.debuggable","outcome":"unsupported","reason":"platform","evidence":{}},{"id":"android.app.virtual_host","outcome":"unsupported","reason":"platform","evidence":{}},{"id":"android.app.secondary_profile","outcome":"unsupported","reason":"platform","evidence":{}},{"id":"ios.signing_identity.matches_expected","outcome":"unsupported","reason":"platform","evidence":{}},` +
+		`{"id":"android.accessibility.control_risk","outcome":"not_detected","reason":"no_controlling_service","evidence":{}},{"id":"android.signer.apk_consistent","outcome":"not_detected","reason":"signer_matches_apk","evidence":{}}]`
 )
 
 func stamp() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000Z") }

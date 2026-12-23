@@ -60,6 +60,8 @@ type payload struct {
 	DeviceIntegrity *struct {
 		DeviceRecognitionVerdict []string `json:"deviceRecognitionVerdict"`
 	} `json:"deviceIntegrity"`
+	// Raw so that an unexpected shape cannot change how /check decodes a token.
+	EnvironmentDetails json.RawMessage `json:"environmentDetails,omitempty"`
 }
 type response struct {
 	Verification string    `json:"verification"`
@@ -183,18 +185,8 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	canonical := fmt.Sprintf("mhk-sample-v1\n%s\n%s\n%s\n%s\n%s", in.Action, in.RequestID, in.Policy, boolText(*in.KitAvailable), strings.Join(in.KitSignals, ","))
 	expected := sha256.Sum256([]byte(canonical))
 	expectedHash := base64.RawURLEncoding.EncodeToString(expected[:])
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-	got, err := h.decode(ctx, in.IntegrityToken)
-	if err != nil {
-		var unavailable *credentialError
-		if errors.As(err, &unavailable) {
-			log.Printf("verification failure stage=credentials category=adc_or_token_source")
-			writeError(w, 503, "credentials_unavailable", "Verification credentials are unavailable; ask the backend operator to check ADC configuration.")
-			return
-		}
-		log.Printf("verification failure stage=decode category=upstream")
-		writeError(w, 502, "verification_unavailable", "Verification could not complete; submit a new sample check later.")
+	got, ok := h.decodeToken(w, r, in.IntegrityToken)
+	if !ok {
 		return
 	}
 	out, err := h.evaluate(got, in, expectedHash)
@@ -204,38 +196,67 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, out)
 }
-func (h handler) evaluate(d *decoded, in request, expectedHash string) (response, error) {
+
+// decodeToken writes the error response itself and returns false when decoding fails.
+func (h handler) decodeToken(w http.ResponseWriter, r *http.Request, token string) (*decoded, bool) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	got, err := h.decode(ctx, token)
+	if err == nil {
+		return got, true
+	}
+	var unavailable *credentialError
+	if errors.As(err, &unavailable) {
+		log.Printf("verification failure stage=credentials category=adc_or_token_source")
+		writeError(w, 503, "credentials_unavailable", "Verification credentials are unavailable; ask the backend operator to check ADC configuration.")
+		return nil, false
+	}
+	log.Printf("verification failure stage=decode category=upstream")
+	writeError(w, 502, "verification_unavailable", "Verification could not complete; submit a new sample check later.")
+	return nil, false
+}
+
+// verifyBinding checks that the token belongs to this package and request and is fresh.
+func (h handler) verifyBinding(d *decoded, expectedHash string) (*payload, error) {
 	if d == nil || d.TokenPayloadExternal == nil || d.TokenPayloadExternal.RequestDetails == nil {
-		return response{}, errors.New("Required request details are missing")
+		return nil, errors.New("Required request details are missing")
 	}
 	p := d.TokenPayloadExternal
 	rd := p.RequestDetails
 	if rd.RequestPackageName != h.packageName {
-		return response{}, errors.New("Request package does not match configured package")
+		return nil, errors.New("Request package does not match configured package")
 	}
 	if rd.RequestHash != expectedHash {
-		return response{}, errors.New("Google request hash does not match")
+		return nil, errors.New("Google request hash does not match")
 	}
 	millis, err := strconv.ParseInt(rd.TimestampMillis, 10, 64)
 	if err != nil {
-		return response{}, errors.New("Integrity token timestamp is invalid")
+		return nil, errors.New("Integrity token timestamp is invalid")
 	}
 	t := time.UnixMilli(millis)
 	now := h.now()
 	if t.Before(now.Add(-maxAge)) || t.After(now.Add(futureTolerance)) {
-		return response{}, errors.New("Integrity token is outside the accepted time window")
+		return nil, errors.New("Integrity token is outside the accepted time window")
+	}
+	if app := p.AppIntegrity; app != nil {
+		if app.AppRecognitionVerdict != "UNEVALUATED" && app.PackageName != "" && app.PackageName != h.packageName {
+			return nil, errors.New("App package does not match configured package")
+		}
+		if app.AppRecognitionVerdict == "PLAY_RECOGNIZED" && app.PackageName == "" {
+			return nil, errors.New("Recognized app package is missing")
+		}
+	}
+	return p, nil
+}
+func (h handler) evaluate(d *decoded, in request, expectedHash string) (response, error) {
+	p, err := h.verifyBinding(d, expectedHash)
+	if err != nil {
+		return response{}, err
 	}
 	v := verdicts{}
 	if p.AppIntegrity != nil {
-		app := p.AppIntegrity
-		if app.AppRecognitionVerdict != "UNEVALUATED" && app.PackageName != "" && app.PackageName != h.packageName {
-			return response{}, errors.New("App package does not match configured package")
-		}
-		switch app.AppRecognitionVerdict {
+		switch p.AppIntegrity.AppRecognitionVerdict {
 		case "PLAY_RECOGNIZED":
-			if app.PackageName == "" {
-				return response{}, errors.New("Recognized app package is missing")
-			}
 			v.AppRecognition = "PLAY_RECOGNIZED"
 		case "UNRECOGNIZED_VERSION":
 			v.AppRecognition = "UNRECOGNIZED_VERSION"
@@ -399,9 +420,7 @@ func main() {
 		mu.Unlock()
 		return current.Decode(ctx, token)
 	}
-	mux := http.NewServeMux()
-	mux.Handle("/", handler{packageName: pkg, decode: decode, now: time.Now})
-	server := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	server := &http.Server{Addr: addr, Handler: newMux(handler{packageName: pkg, decode: decode, now: time.Now}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	log.Printf("sample verification service listening on %s", addr)
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)

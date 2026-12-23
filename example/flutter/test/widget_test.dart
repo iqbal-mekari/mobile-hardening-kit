@@ -332,6 +332,85 @@ void main() {
     expect(find.textContaining('protection_unavailable'), findsOneWidget);
   });
 
+  testWidgets('interaction switches show applied state and clear on disposal', (
+    tester,
+  ) async {
+    final requests = <Map<Object?, Object?>>[];
+    var fail = false;
+    messenger.setMockMethodCallHandler(methodChannel, (call) async {
+      if (call.method == 'setInteractionProtection') {
+        if (fail) throw PlatformException(code: 'interaction_failed');
+        final arguments = call.arguments as Map<Object?, Object?>;
+        requests.add(arguments);
+        return <String, Object?>{
+          'overlaysHidden': false,
+          'obscuredTouchesFiltered': arguments['filterObscuredTouches'],
+          'accessibilityRestricted': arguments['restrictAccessibility'],
+          'unavailable': arguments['hideOverlays'] == true
+              ? <Object?>['hideOverlays:apiLevel']
+              : <Object?>[],
+        };
+      }
+      return <Object?>[];
+    });
+    messenger.setMockStreamHandler(
+      eventChannel,
+      MockStreamHandler.inline(onListen: (arguments, events) {}),
+    );
+    Finder tile(String option) =>
+        find.byKey(ValueKey<String>('interaction-$option'));
+    Future<void> reveal(Finder finder, [double delta = 150]) async {
+      await tester.scrollUntilVisible(
+        finder,
+        delta,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> tap(String option) async {
+      await reveal(tile(option));
+      await tester.tap(tile(option));
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(const HardeningExampleApp());
+    await tester.pumpAndSettle();
+    await tap('hideOverlays');
+    await tap('filterObscuredTouches');
+    await tap('restrictAccessibility');
+
+    for (final text in <String>[
+      'Android 14+. Applied: yes.',
+      'Android only. Applied: yes.',
+      'Android 12+. Applied: no.',
+    ]) {
+      await reveal(find.text(text), -50);
+      expect(find.text(text), findsOneWidget);
+    }
+    await reveal(find.textContaining('hideOverlays:apiLevel'), 50);
+    expect(find.textContaining('hideOverlays:apiLevel'), findsOneWidget);
+    await reveal(tile('restrictAccessibility'), -50);
+
+    fail = true;
+    await tester.tap(tile('restrictAccessibility'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<SwitchListTile>(tile('restrictAccessibility')).value,
+      isTrue,
+    );
+
+    fail = false;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(requests.map((r) => r.values.toList()), <List<bool>>[
+      <bool>[true, false, false],
+      <bool>[true, true, false],
+      <bool>[true, true, true],
+      <bool>[false, false, false],
+    ]);
+  });
+
   testWidgets('does not update a disposed screen when a scan completes', (
     tester,
   ) async {
@@ -853,7 +932,21 @@ void main() {
           'reason': 'platform',
           'evidence': <String, Object?>{},
         },
+        <String, Object?>{
+          'id': 'android.accessibility.control_risk',
+          'outcome': 'unsupported',
+          'reason': 'platform',
+          'evidence': <String, Object?>{},
+        },
+        <String, Object?>{
+          'id': 'android.signer.apk_consistent',
+          'outcome': 'unsupported',
+          'reason': 'platform',
+          'evidence': <String, Object?>{},
+        },
       ],
+      'payload': '{}',
+      'payloadSha256': 'A' * 43,
     };
 
     setUp(() {

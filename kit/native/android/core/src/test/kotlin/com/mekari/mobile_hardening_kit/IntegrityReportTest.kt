@@ -4,7 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.json.JSONObject
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class IntegrityReportTest {
   @Test fun baselineSnapshotsAndNormalizesLibraryDigests() {
     val input = "AA".repeat(32)
@@ -78,6 +84,58 @@ class IntegrityReportTest {
   @Test fun everyCheckOutcomeHasItsCanonicalWireSpelling() {
     assertEquals(listOf("observed", "not_detected", "unsupported", "not_configured", "unavailable", "error"),
       IntegrityCheckOutcome.values().map { IntegrityCheck("x", it, "reason").toMap()["outcome"] })
+  }
+
+  private val sample = IntegrityReport(
+    "2026-11-06T00:00:00.000Z",
+    listOf(HardeningSignal("root", "2026-11-06T00:00:00.000Z", mapOf("artifacts" to listOf("/a"), "testKeys" to true))),
+    listOf(IntegrityCheck("x", IntegrityCheckOutcome.OBSERVED, "r", mapOf("checkedCount" to 2))),
+    "abcdefghijklmnop"
+  )
+
+  @Test fun payloadIsTheExactReportContentAndTheHashCoversIt() {
+    assertEquals(
+      """{"schema":"mhk/integrity-report@1","observedAt":"2026-11-06T00:00:00.000Z","signals":[{"type":"root",""" +
+        """"observedAt":"2026-11-06T00:00:00.000Z","metadata":{"artifacts":["/a"],"testKeys":true}}],""" +
+        """"checks":[{"id":"x","outcome":"observed","reason":"r","evidence":{"checkedCount":2}}],""" +
+        """"challenge":"abcdefghijklmnop"}""",
+      sample.payload
+    )
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(sample.payload.toByteArray())
+    assertEquals(java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(digest), sample.payloadSha256)
+    assertEquals(43, sample.payloadSha256.length)
+    val map = sample.toMap()
+    assertEquals(sample.payload, map["payload"])
+    assertEquals(sample.payloadSha256, map["payloadSha256"])
+    assertEquals(sample.payload, toJson(map - "payload" - "payloadSha256"))
+  }
+
+  @Test fun payloadWithoutChallengeOmitsTheKeyAndCopiesRecomputeIt() {
+    val plain = sample.copy(challenge = null)
+    assertFalse(plain.toMap().containsKey("challenge"))
+    assertFalse(JSONObject(plain.payload).has("challenge"))
+    val replaced = sample.copy(checks = emptyList())
+    assertEquals(0, JSONObject(replaced.payload).getJSONArray("checks").length())
+    assertEquals("abcdefghijklmnop", JSONObject(replaced.payload).getString("challenge"))
+    assertEquals(3, setOf(sample, plain, replaced).map { it.payloadSha256 }.toSet().size)
+  }
+
+  @Test fun jsonEncodingIsLosslessForHostileStrings() {
+    val text = "q\" b\\ n\n t\t z\u0000 / \u00e9 \u2028 \ud83d\ude00 end"
+    val encoded = toJson(mapOf(text to listOf(text, null, 1, 2L, false, 'c')))
+    val decoded = JSONObject(encoded).getJSONArray(text)
+    assertEquals(text, decoded.getString(0))
+    assertTrue(decoded.isNull(1))
+    assertEquals(listOf(1, 2, false, "c"), (2..5).map(decoded::get))
+    assertEquals("\"\\ud83d-\\ude00\\ud83d\"", toJson("\ud83d-\ude00\ud83d"))
+    assertEquals("{}[]", toJson(emptyMap<String, Any>()) + toJson(emptyList<Any>()))
+  }
+
+  @Test fun challengeFormatIsStrict() {
+    for (valid in listOf("a".repeat(16), "Z9_-".repeat(32))) assertTrue(valid, IntegrityReport.isValidChallenge(valid))
+    for (invalid in listOf("", "a".repeat(15), "a".repeat(129), "a".repeat(16) + "\n", "a".repeat(15) + "=", "\u00e9".repeat(16))) {
+      assertFalse(invalid, IntegrityReport.isValidChallenge(invalid))
+    }
   }
 
   private fun assertRejected(block: () -> Unit) {

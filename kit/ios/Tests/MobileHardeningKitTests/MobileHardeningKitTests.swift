@@ -532,6 +532,26 @@ final class DetectorLogicTests: XCTestCase {
     XCTAssertEqual(signal?.metadata["urlSchemes"] as? [String], ["cydia://"])
   }
 
+  func testRootlessAndMountEvidenceExtendTheJailbreakSignal() throws {
+    let probe = FakeProbe(existingPaths: ["/var/jb"])
+    probe.presences = [
+      "/var/jb": .present, "/cores/binpack": .present, "/var/jb/etc/apt": .denied,
+    ]
+    probe.mounts = [MountEntry(mountPoint: "/", fileSystemType: "apfs", isReadOnly: false)]
+    let metadata = try XCTUnwrap(snapshot(probe).first { $0.type == .jailbreak }).metadata
+    XCTAssertEqual(metadata["techniques"] as? [String], ["paths", "rootlessPaths", "mounts"])
+    XCTAssertEqual(metadata["artifacts"] as? [String], ["/var/jb", "/cores/binpack"])
+    XCTAssertEqual(metadata["urlSchemes"] as? [String], [])
+    XCTAssertEqual(metadata["mountMarkers"] as? [String], ["rootWritable"])
+    XCTAssertEqual(metadata["deniedPathCount"] as? Int, 1)
+  }
+
+  func testDeniedPathsAloneAreNotAJailbreakFinding() {
+    let probe = FakeProbe()
+    for path in JailbreakEvidence.paths { probe.presences[path] = .denied }
+    XCTAssertFalse(snapshot(probe).contains { $0.type == .jailbreak })
+  }
+
   func testJailbreakFromASchemeAloneIsReported() {
     let signal = snapshot(FakeProbe(openableSchemes: ["sileo://"])).first {
       $0.type == .jailbreak

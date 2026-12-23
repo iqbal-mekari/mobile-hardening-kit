@@ -84,6 +84,11 @@ final class FakeProbe: HardeningProbe {
   func fileExists(atPath path: String) -> Bool {
     existingPaths.contains(path) || files[path] != nil
   }
+  var sharesHostRootFileSystem = false
+  var presences: [String: PathPresence] = [:]
+  var mounts: [MountEntry] = []
+  func presence(ofPath path: String) -> PathPresence { presences[path] ?? .absent }
+  func mountTable() -> [MountEntry] { mounts }
   func canOpen(scheme: String) -> Bool { openableSchemes.contains(scheme) }
   func forEachLoadedImage(_ body: (UnsafePointer<CChar>) -> Void) {
     for name in imageNames { name.withCString(body) }
@@ -111,6 +116,31 @@ final class FakeProbe: HardeningProbe {
   }
   func keyWindow() -> UIWindow? { window }
   var isApplicationActive: Bool { applicationActive }
+  var isApplicationInBackground = false
+  /// Called when a wait starts.
+  var onWait: () -> Void = {}
+  private(set) var waits: [FakeActivationWait] = []
+  func waitForActivation(limit: TimeInterval, _ onEnd: @escaping () -> Void) -> ActivationWait {
+    let wait = FakeActivationWait(limit: limit, onEnd: onEnd)
+    waits.append(wait)
+    onWait()
+    return wait
+  }
+}
+
+/// Ended by the test instead of by a notification or timer.
+final class FakeActivationWait: ActivationWait {
+  let limit: TimeInterval
+  private(set) var cancelled = false
+  private let onEnd: () -> Void
+
+  init(limit: TimeInterval, onEnd: @escaping () -> Void) {
+    self.limit = limit
+    self.onEnd = onEnd
+  }
+
+  func end() { onEnd() }
+  func cancel() { cancelled = true }
 }
 
 final class DataByteSource: ByteSource {

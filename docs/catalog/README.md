@@ -1,6 +1,6 @@
 # Bulwark catalog and evidence
 
-The canonical catalog is [`catalog.json`](../../catalog/catalog.json) (schema `bulwark/catalog@1`, version `2026.12.1`). Each stable ID records platforms, modes, technique, implementation, prerequisites, limitations, and verification state. `mhk-bulwark catalog` lists entries; `mhk-bulwark catalog <ID>` prints one. `verification: not_exercised` means not exercised. Source/tests are not equivalent to a successful device or release-artifact evaluation.
+The canonical catalog is [`catalog.json`](../../catalog/catalog.json) (schema `bulwark/catalog@1`, version `2026.12.2`). Each stable ID records platforms, modes, technique, implementation, prerequisites, limitations, and verification state. `mhk-bulwark catalog` lists entries; `mhk-bulwark catalog <ID>` prints one. `verification: not_exercised` means not exercised. Source/tests are not equivalent to a successful device or release-artifact evaluation.
 
 ## Capability evidence map
 
@@ -12,8 +12,10 @@ Links identify the relevant source/test or public evidence; status is explicitly
 | `android.install_source.matches_expected` | [Kotlin report tests](../../kit/native/android/core/src/test/kotlin/com/mekari/mobile_hardening_kit/MobileHardeningReportTest.kt); no physical install-source matrix claimed. |
 | `android.native_libraries.match_expected` | [Installed-artifact tests](../../kit/native/android/core/src/test/kotlin/com/mekari/mobile_hardening_kit/InstalledArtifactAccessTest.kt); no broad physical inventory claim. |
 | `ios.bundled_images.match_expected` | [iOS bundled-image tests](../../kit/ios/Tests/MobileHardeningKitTests/BundledImageAssessmentTests.swift) and [public simulator evidence](../architecture/runtime-integrity-report.md): native simulation-control versus benign extra-framework comparison, two versus three images/one extra. Not Frida attribution or physical-iOS acceptance. |
-| `android.app.virtual_host`, `android.app.secondary_profile` | [Kotlin tests](../../kit/native/android/core/src/test/kotlin/com/mekari/mobile_hardening_kit/) and a clean negative on one Android 12 device; no cloning host, work profile, or secondary user was exercised. |
+| `android.app.virtual_host`, `android.app.secondary_profile` | [Kotlin tests](../../kit/native/android/core/src/test/kotlin/com/mekari/mobile_hardening_kit/) a clean negative and an `observed` result with a simulated guest on one Android 12 device; no real cloning host, work profile, or secondary user was exercised. |
 | `ios.signing_identity.matches_expected` | [Swift tests](../../kit/ios/Tests/MobileHardeningKitTests/); no physical device, TestFlight, App Store, or re-signed build was exercised. |
+| `android.accessibility.control_risk` | [Kotlin tests](../../kit/native/android/core/src/test/kotlin/com/mekari/mobile_hardening_kit/); on one Android 12 device, `observed` with one remote-control app and with a test service, and `not_detected` once trusted. No malicious service was exercised. See [attack coverage](../security/attack-coverage.md#malicious-accessibility-service-and-remote-control). |
+| `android.signer.apk_consistent` | [Kotlin tests](../../kit/native/android/core/src/test/kotlin/com/mekari/mobile_hardening_kit/); on one Android 12 device, consistent for test APKs with schemes v2 and v3, rotated keys, split APKs, and two signers, and `observed` with a simulated PackageManager answer. No real signature-faking tool was exercised. The signature is not cryptographically verified. See [attack coverage](../security/attack-coverage.md#faked-signer-answers). |
 | `android.location.mock` | Kotlin tests and a physical positive, negative, and stale-fix result on one Android 12 device. |
 | `ios.location.simulated` | Swift tests only. |
 | `android.protection.*` (13 entries) | [Protection inventory tests](../../mhk-bulwark/internal/analysis/protections_test.go) with synthetic artifacts, plus a local library-level trial on eight installed development apps, one of them a release build. No production store build, packed app, or app with real pinning from a product was exercised, and the consent-gated `detect` command was not run end to end. |
@@ -34,6 +36,10 @@ Links identify the relevant source/test or public evidence; status is explicitly
 | `secrets.detected` | [Static analysis tests](../../mhk-bulwark/internal/analysis/analysis_test.go); catalog marks `not_exercised`; bounded heuristic can miss secrets. |
 
 The unit-test links above are implementation evidence, not broad acceptance. Runtime physical proof is limited to the specific device/technique described; no physical iOS, Frida, KernelSU/APatch, stock-negative matrix, or broad Android API matrix is claimed. The [runtime guide](../architecture/runtime-integrity-report.md) describes kit evidence and its interpretation.
+
+## Report binding
+
+A report can carry a server `challenge` and a `payloadSha256` for Play Integrity or App Attest binding. This is not a catalog check. See [binding a report](../architecture/runtime-integrity-report.md#binding-a-report).
 
 ## Static-analysis limits
 

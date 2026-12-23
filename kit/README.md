@@ -1,6 +1,8 @@
 # Mobile Hardening Kit
 
-A dependency-light library that collects heuristic client-side integrity and display signals through in-house Kotlin and Swift cores. It can be used directly from native Android and iOS apps, or through the Flutter plugin, which is a thin wrapper over the same native cores. **The kit reports signals; it never blocks a user flow or makes a product risk decision.** Client-side checks are bypassable and are not a security boundary.
+A dependency-light library that collects heuristic client-side integrity and display signals through in-house Kotlin and Swift cores. It can be used directly from native Android and iOS apps, or through the Flutter plugin, which is a thin wrapper over the same native cores. **The kit reports signals; it never blocks a user flow or makes a product risk decision.** Client-side checks are bypassable and are not a security boundary. Protection options are opt-in and reduce some risks.
+
+**See [attack coverage](../docs/security/attack-coverage.md) for every attack the kit handles, what it detects or prevents, its limits, and sources.**
 
 ## Requirements
 
@@ -44,7 +46,7 @@ repositories {
     }
   }
 }
-dependencies { implementation "com.mekari.mobile_hardening_kit:mobile-hardening-kit:0.4.0" }
+dependencies { implementation "com.mekari.mobile_hardening_kit:mobile-hardening-kit:0.5.0" }
 ```
 
 To build locally instead: `cd kit/native/android && ./gradlew :core:publishReleasePublicationToMavenLocal`, then use `mavenLocal()`.
@@ -59,7 +61,7 @@ val signals = kit.snapshot(
 )
 
 // Optional: events and opt-in FLAG_SECURE need the host activity.
-kit.attachActivity(activity)          // onCreate/onStart; pair with detachActivity() in onDestroy
+kit.attachActivity(activity)          // onCreate/onStart; pair with detachActivity(activity) in onDestroy
 kit.startObserving { signal -> /* HardeningSignal */ }
 // Opt-in integrity monitor: re-checks on a schedule, reports new, changed, or cleared findings.
 kit.startMonitoring(IntegrityMonitorConfig(intervalMs = 30_000), { signal -> /* metadata: change, trigger, techniques */ })
@@ -73,19 +75,22 @@ val state = kit.setScreenProtection(
 // state.unavailable: "<option>:<reason>" entries for options the platform could not apply
 // ...
 kit.setScreenProtection(ScreenProtection.OFF)
+// Opt-in; see Interaction protection.
+kit.setInteractionProtection(InteractionProtection(hideOverlays = true, filterObscuredTouches = true))
+kit.setInteractionProtection(InteractionProtection.OFF)
 kit.stopMonitoring()
 kit.stopObserving()
-kit.detachActivity()
+kit.detachActivity(activity)
 ```
 
-Call all methods from the main thread. `detachActivity()` restores the window's original `FLAG_SECURE` and Recents state. Calling `setScreenProtection` before `attachActivity` reports the requested options as `<option>:noActivity`; they are re-applied when an activity is attached. The library manifest declares `DETECT_SCREEN_CAPTURE` (Android 14+ screenshot events), `DETECT_SCREEN_RECORDING` (Android 15+ screen-recording state), and the Magisk `<queries>` entry; both permissions are normal permissions and all three merge into your app.
+Call all methods from the main thread. `detachActivity()` undoes the changes of the kit to `FLAG_SECURE`, Recents, and interaction protection. If several activities share one kit, use `detachActivity(activity)`: Android destroys the previous activity after the next one has started, and this form ignores a late call. Use one kit per activity window; two kits on the same window can undo each other. A `FLAG_SECURE` that your app set stays, before or after attach. Two limits: if your app sets a value while the kit already has it on, turning the option off clears it, and so does the end of a recording with `obscureWhileCaptured`; and if your app disabled the Recents screenshot itself, turning `obscureAppSwitcher` off enables it again, because Android has no getter for it. Calling `setScreenProtection` before `attachActivity` reports the requested options as `<option>:noActivity`; they are re-applied when an activity is attached. The library manifest declares `DETECT_SCREEN_CAPTURE` (Android 14+ screenshot events), `DETECT_SCREEN_RECORDING` (Android 15+ screen-recording state), `HIDE_OVERLAY_WINDOWS` (`setInteractionProtection`), and `<queries>` entries for the root manager packages. The permissions are normal permissions, and all entries merge into your app.
 
 ### iOS (Swift, iOS 15+)
 
 Swift Package Manager (root `Package.swift`, product `MobileHardeningKit`):
 
 ```swift
-.package(url: "https://github.com/iqbal-mekari/mobile-hardening-kit", from: "0.4.0")
+.package(url: "https://github.com/iqbal-mekari/mobile-hardening-kit", from: "0.5.0")
 ```
 
 ```swift
@@ -178,9 +183,44 @@ for (final signal in report.signals) {
 }
 ```
 
-The report schema is `mhk/integrity-report@1`: UTC `observedAt`, `signals` (the existing `HardeningSignal` records), and ordered `checks`, each with `id`, `outcome`, `reason`, and bounded `evidence`. The Android check IDs are `android.signer.matches_expected`, `android.install_source.matches_expected`, `android.native_libraries.match_expected`, `android.debuggable`, `android.app.virtual_host`, and `android.app.secondary_profile`; the last one is context, because company work profiles are legitimate. The iOS check IDs are `ios.bundled_images.match_expected` and `ios.signing_identity.matches_expected`. Platform-inapplicable checks are explicit `unsupported` records. An empty baseline yields `not_configured`, not a successful match. Check `outcome` and `reason` before using evidence.
+The report schema is `mhk/integrity-report@1`: UTC `observedAt`, `signals` (the existing `HardeningSignal` records), and ordered `checks`, each with `id`, `outcome`, `reason`, and bounded `evidence`, plus `challenge` when you supplied one. There are ten checks. The Android check IDs are `android.signer.matches_expected`, `android.install_source.matches_expected`, `android.native_libraries.match_expected`, `android.debuggable`, `android.app.virtual_host`, `android.app.secondary_profile`, `android.accessibility.control_risk`, and `android.signer.apk_consistent`; `android.app.secondary_profile` is context, because company work profiles are legitimate. The iOS check IDs are `ios.bundled_images.match_expected` and `ios.signing_identity.matches_expected`. Platform-inapplicable checks are explicit `unsupported` records. An empty baseline yields `not_configured`, not a successful match. Check `outcome` and `reason` before using evidence.
 
-The native APIs return this same logical report. Kotlin callers use `MobileHardeningKit.report(config: HardeningConfig = HardeningConfig(), baseline: IntegrityBaseline = IntegrityBaseline(), completion: (Result<IntegrityReport>) -> Unit)`; inspect `result.getOrThrow()` in the callback. Swift callers use `kit.report(baseline: IntegrityBaseline = IntegrityBaseline()) { (result: Result<IntegrityReport, Error>) in ... }`. Both callbacks deliver the result asynchronously on the main thread. On Android, `report()` captures small foreground and UTC facts on the caller thread, then runs the full snapshot and remaining report work exactly once on the existing report worker, not the platform/UI thread. Completion and cancellation semantics are unchanged. This moves potentially expensive full-pass work off that thread; it does not make full passes interval checks or guarantee that reporting cannot affect responsiveness. Kotlin rejects a concurrent report immediately with `report_busy`; Swift delivers `IntegrityReportError.reportBusy` asynchronously. Dart `Future<IntegrityReport> report({IntegrityBaseline baseline = const IntegrityBaseline()})` maps platform errors to `PlatformException`. Serialize calls per kit instance: each core permits only one report in flight, while reports remain independent of stream subscriptions. A report is a single assessment, not a scheduled monitor; the opt-in monitor and independently subscribed screen-event stream retain their separate lifecycle. Screen protection is separately opt-in and must be enabled only for a product-selected sensitive flow, then restored.
+The two newest Android checks need no baseline:
+
+- `android.accessibility.control_risk` reports `observed` when an enabled service that is not trusted, not a declared accessibility tool, and not a known system app can read window content, perform gestures, or take screenshots (`controlling_service`). If a service enabled in settings has no details from the system, and no risky service was found, the outcome is `unavailable` (`service_details_unreadable`): a service that is starting or has crashed looks the same as one that a hook hides. Evidence holds counts and booleans, never package names. Below API 31 the tool declaration cannot be read.
+- `android.signer.apk_consistent` reports `observed` (`signer_differs_from_apk`) when a signer that `PackageManager` returns is not among the certificates in the APK Signing Block (v2, v3, v3.1) of the installed base APK. It does not verify the signature cryptographically. A v1-only APK is `unavailable`.
+
+`android.app.virtual_host` also uses a `foreign_code` indicator (code mapped from another package). It still needs two indicators for `observed`.
+
+### Bind a report to your server
+
+Pass an optional one-time `challenge` from your server (`^[A-Za-z0-9_-]{16,128}$`):
+
+```dart
+final report = await hardening.report(challenge: serverChallenge);
+// Send report.payload to the server with the attestation token or assertion.
+final requestHash = report.payloadSha256;
+```
+
+| Field | Meaning |
+| --- | --- |
+| `challenge` | The value you supplied; absent otherwise. |
+| `payload` | Exact JSON string of the report (schema, `observedAt`, signals, checks, and `challenge`). |
+| `payloadSha256` | base64url SHA-256 of the UTF-8 `payload`, without padding (43 characters). |
+
+Use `payloadSha256` as the Play Integrity `requestHash`. Its decoded 32 bytes are the App Attest `clientDataHash`. On the server, hash the received `payload`, compare it with the verified token or assertion, accept each challenge once, and read the findings from `payload`. This stops replay and changes in transit. **It does not prove that the findings are true**, because a hooked app can hash false findings.
+
+An invalid challenge fails: Dart throws `FormatException` before the platform call, Kotlin throws `IllegalArgumentException("invalid_challenge")`, and Swift returns `IntegrityReportError.invalidChallenge`.
+
+If the native core cannot produce the report for another reason, Dart receives a `PlatformException` with the code `report_failed`. On iOS that means the findings could not be encoded as JSON (`IntegrityReportError.payloadEncodingFailed`). Treat it as unknown, not as clean.
+
+On Android, the checks need the attached activity to have window focus. An activity has no focus yet in `onCreate` or `onResume`, or around the first Flutter frame, so `report()` waits up to 2 seconds for it. If a dialog, the notification shade, or another app holds focus for longer, or takes it while the report runs, every Android check is `unavailable` with the reason `app_not_active`. Call `report()` again when your app has focus. A waiting report counts as running, so a second call fails with `report_busy`. If the activity is detached or recreated during the wait, for example by a rotation at launch, the wait ends with `app_not_active`. Without an attached activity there is no wait; a native host must call `attachActivity` first. Flutter's `AppLifecycleState.resumed` does not mean that the window has focus.
+
+On iOS, the checks need an active app. During launch, `report()` waits up to 2 seconds for it in the same way. In the background it does not wait, except when iOS launched the app straight into the background.
+
+A missing or failed report is not a clean one. An attacker can block it, so have your server treat it as unknown.
+
+The native APIs return this same logical report. Kotlin callers use `MobileHardeningKit.report(config: HardeningConfig = HardeningConfig(), baseline: IntegrityBaseline = IntegrityBaseline(), challenge: String? = null, completion: (Result<IntegrityReport>) -> Unit)`; inspect `result.getOrThrow()` in the callback. Swift callers use `kit.report(baseline: IntegrityBaseline = IntegrityBaseline(), challenge: nil) { (result: Result<IntegrityReport, Error>) in ... }`. Both callbacks deliver the result asynchronously on the main thread. On Android, `report()` captures small foreground and UTC facts on the caller thread, then runs the full snapshot and remaining report work exactly once on the existing report worker, not the platform/UI thread. Completion and cancellation semantics are unchanged. This moves potentially expensive full-pass work off that thread; it does not make full passes interval checks or guarantee that reporting cannot affect responsiveness. Kotlin rejects a concurrent report immediately with `report_busy`; Swift delivers `IntegrityReportError.reportBusy` asynchronously. Dart `Future<IntegrityReport> report({IntegrityBaseline baseline = const IntegrityBaseline(), String? challenge})` maps platform errors to `PlatformException`. Serialize calls per kit instance: each core permits only one report in flight, while reports remain independent of stream subscriptions. A report is a single assessment, not a scheduled monitor; the opt-in monitor and independently subscribed screen-event stream retain their separate lifecycle. Screen protection is separately opt-in and must be enabled only for a product-selected sensitive flow, then restored.
 
 The current published native examples intentionally remain on their released dependency. For current-source report consumption, use the owned local lab entrypoints; do not infer that released native dependencies already expose this unreleased API.
 
@@ -209,7 +249,7 @@ Android considers fixes from the past five minutes. iOS returns `unsupported` th
 
 The integrity monitor is **opt-in, report-only, and foreground only**. While subscribed, it re-runs integrity checks on a schedule and reports only findings that are new, changed, or cleared. It never blocks, kills, or alters the app, and it does not run while the app is in the background. `snapshot()` is unchanged and remains the choice for one-off reads.
 
-Screen events and integrity findings are separate streams with separate channels, lifecycles, and costs: `screenEvents` for screenshot, capture, and display changes, and `integrityEvents` for the monitor.
+Screen events and integrity findings are separate streams with separate channels, lifecycles, and costs: `screenEvents` for screenshot, capture, and display changes, and `integrityEvents` for the monitor. A display that is already connected when you start listening gives no event, so call `snapshot()` as well.
 
 ### Usage
 
@@ -233,13 +273,13 @@ await subscription.cancel();
 ```
 
 - The first pass (`trigger: start`) reports every current finding as `detected`. Later passes report only `detected`, `changed`, or `cleared` findings. A `cleared` event carries the last known metadata.
-- A finding is considered the same when its type, sorted `techniques`, and sorted `artifacts` match. Timestamps are excluded.
+- A finding is considered the same when its type, sorted `techniques`, and sorted `artifacts` match; iOS also compares sorted `mountMarkers`. Timestamps are excluded.
 - `checkIntegrityNow()` results arrive on `integrityEvents` with `trigger: manual`.
 - Native callers use `startMonitoring` / `stopMonitoring` / `checkIntegrityNow` (see [Native integration](#native-integration-no-flutter)). Starting the monitor again replaces the running session.
 
 ### Shared subscription and `StateError`
 
-All listeners, on every kit instance in the process, share one native monitor session. While it has listeners, calling `integrityEvents` with a different `IntegrityMonitorConfig`, or from an instance with a different `expectedSigningCertificateSha256` or `trustedAccessibilityPackages`, throws a `StateError`. Each stream returned by `integrityEvents` is bound to the session of its own call. Listening to such a stream while a different session is active fails that subscription with a `StateError` (delivered as an error event), and native monitoring does not start for it. After the last listener cancels, a new configuration is allowed. `screenEvents` (and the deprecated `stream`) share one process-wide native subscription the same way: cancelling one listener never stops another.
+All listeners, on every kit instance in the process, share one native monitor session. While it has listeners, calling `integrityEvents` with a different `IntegrityMonitorConfig`, or from an instance with a different `expectedSigningCertificateSha256` or `trustedAccessibilityPackages`, throws a `StateError`. Each stream returned by `integrityEvents` is bound to the session of its own call. Listening to such a stream while a different session is active fails that subscription with a `StateError` (delivered as an error event), and native monitoring does not start for it. After the last listener cancels, a new configuration is allowed. `screenEvents` share one process-wide native subscription the same way: cancelling one listener never stops another.
 
 ### Timing: when each tool can enter the process
 
@@ -279,7 +319,7 @@ Every monitor event and every `snapshot()` finding of these types carries `techn
 | Android | `root` | `paths`, `buildTags`, `managerPackage`, `mountinfo` |
 | iOS | `instrumentation` | `dyldImage`, `dyldImageLoad` (live image-load observer) |
 | iOS | `debuggerAttach` | `pTraced` |
-| iOS | `jailbreak` | `paths`, `urlSchemes` |
+| iOS | `jailbreak` | `paths`, `urlSchemes`, `rootlessPaths`, `mounts` |
 
 ### Event metadata
 
@@ -314,10 +354,11 @@ These areas have no device or simulator verification yet. They stay listed here 
 | Area | Not verified | Needs |
 | --- | --- | --- |
 | Android API 23–28 | `/proc/net/tcp` port probe, legacy behaviour | API ≤ 28 device |
-| Android API 33–35 | monitor and detectors on newer SELinux policy; thread, maps, and status readability | Android 13/14/15 device |
+| Android API 33 and later | monitor and detectors on a physical device; checked on API 34 and 36.1 emulators only | Android 13 or later device |
 | iOS Frida attach / spawn | agent visibility in the dyld image list and add-image callback; image name | jailbroken iPhone |
 | iOS Frida Gadget | load-command / renamed Gadget detection | re-signed build on a physical iPhone |
 | iOS jailbreak tweak runtimes | ElleKit / libhooker / Substitute image names | jailbroken iPhone |
+| iOS rootless jailbreak evidence | `rootlessPaths` and `mounts` finding on a jailbroken device and clean result on a stock device; markers come from tool source code only | stock and jailbroken iPhone |
 | iOS `P_TRACED` on device | Xcode attach/detach transitions (simulator lldb attach verified) | physical iPhone |
 | Android false positives | `memfdExec` / `anonRwx` with WebView or JS engines; `artSegments` on other API levels, ROMs, and other hookers | WebView test app; other devices |
 | Android classic Xposed / EdXposed, Frida Gadget (repackaged APK), Magisk DenyList | no setup on the device | dedicated test setups |
@@ -329,7 +370,7 @@ Resolved by Phase 0: `memfdExec` ships with the `jit-cache` name exclusion, and 
 
 | Signal | Android | iOS |
 | --- | --- | --- |
-| Root / jailbreak | `su`, Magisk/KernelSU paths, test-key build tags, Magisk manager package, and Magisk/Zygisk mount markers in `/proc/self/mountinfo` (`mountinfo`; start and resume passes only) | Common jailbreak files and URL schemes (`paths`, `urlSchemes`); scheme detection requires the app's `LSApplicationQueriesSchemes` allowlist |
+| Root / jailbreak | `su`, Magisk/KernelSU paths, test-key build tags, Magisk manager package, and Magisk/Zygisk mount markers in `/proc/self/mountinfo` (`mountinfo`; start and resume passes only) | Common jailbreak files and URL schemes (`paths`, `urlSchemes`); scheme detection requires the app's `LSApplicationQueriesSchemes` allowlist. Rootless-jailbreak files (`rootlessPaths`) and known mounts (`mounts`, with fixed names in `mountMarkers`); `deniedPathCount` counts refused lookups and is not evidence by itself. These two checks do not run on the simulator or on a Mac. Hidden or moved locations are not found |
 | Instrumentation | Name tokens matched against the mapping file name only (case-insensitive): `frida-agent`, `frida-gadget`, `libfrida`, `libxposed`, `xposedbridge`, `lsposed`, `libsubstrate`, `libhooker`. Thread names (`gum-js-loop`, `pool-frida`) and executable private `memfd` mappings (`memfdExec`, `jit-cache` excluded). Supporting only: anonymous RWX count. Low confidence: libart text-segment split (`artSegments`, "ART hooked", verified on API 32 only). Frida TCP listener probe (`port`, API 28 and below only). Substrate and libhooker map terms are low-signal. LSPosed name terms are matched but LSPosed detection is not claimed (see [Limits](#limits-of-the-integrity-monitor)). | Loaded-image file names only (last path component, case-insensitive): `fridagadget`, `frida-gadget`, `frida-agent`, `libfrida`, `mobilesubstrate`, `cydiasubstrate`, `libsubstitute`, `substitute-loader`, `ellekit`, `libhooker`. There are no Xposed terms on iOS. Live image-load observer in the monitor (`dyldImageLoad`) |
 | Debugger | Runtime debugger attachment: JDWP (`jdwp`) and non-zero `TracerPid` (`tracerPid`). `tracerPid` is not a Frida signal: Frida's ptrace is visible only for about 0.2–0.4 s at attach. | `sysctl` traced-process flag `P_TRACED` (`pTraced`); Xcode's debugger sets it |
 | Signature integrity | SHA-256 of installed signing certificate compared with caller-supplied fingerprint | Detects absence of Mach-O code-signature command only; cannot expose/compare signing certificate fingerprint |
@@ -369,7 +410,7 @@ try {
 
 | Option | Android | iOS |
 | --- | --- | --- |
-| `blockCapture` | `FLAG_SECURE` on the attached activity window. Blanks screenshots, recordings, casting, and Recents. The window's original `FLAG_SECURE` state is restored on detach. | **Best-effort, not supported by Apple.** Hosts the key window's layer in the secure-text-entry sublayer of an off-screen `UITextField`. Skipped on an iOS app running on a Mac. The original layer tree is restored on disable and teardown. |
+| `blockCapture` | `FLAG_SECURE` on the attached activity window. Blanks screenshots, recordings, casting, and Recents. On detach, the kit removes the flag only if it added it. | **Best-effort, not supported by Apple.** Hosts the key window's layer in the secure-text-entry sublayer of an off-screen `UITextField`. Skipped on an iOS app running on a Mac. The original layer tree is restored on disable and teardown. |
 | `obscureWhileCaptured` | API 35+: adds `FLAG_SECURE` only while `WindowManager.addScreenRecordingCallback` reports a visible screen recording, then restores it. Below 35: reported applied only if `blockCapture` is also on (it already covers recording), otherwise `unavailable` (`apiLevel`). | Covers the key window with an opaque view while the screen is recorded, mirrored, or AirPlayed. iOS 17+ uses the scene capture state; iOS 15–16 use `UIScreen.isCaptured`. **Reactive: the first frames of a capture can leak.** |
 | `obscureAppSwitcher` | API 33+: `Activity.setRecentsScreenshotEnabled(false)`. Below 33: reported applied only if `blockCapture` is also on (`FLAG_SECURE` already hides Recents), otherwise `unavailable` (`apiLevel`). | Blurs the key window while the app is inactive and removes the blur when it becomes active. |
 
@@ -390,6 +431,40 @@ The list is empty when every requested option was applied. Entries are `<option>
 - **Android recording callback gaps.** `obscureWhileCaptured` depends on the Android 15 recording callback and inherits its blind spots (scrcpy, `adb shell screenrecord`, recordings that started before observation). Use `blockCapture` for flows that must not be recorded.
 - **Out of scope.** Nothing here defeats an external camera, root/LSPosed/Frida modules that strip `FLAG_SECURE`, or jailbreak tweaks. Correlate with the `root` and `instrumentation` signals instead.
 
+## Interaction protection
+
+Opt-in protection against overlays, obscured touches, and accessibility services. It is disabled by default and independent of screen protection, the event streams, the monitor, and `report()`. Enable it on sensitive screens and check `unavailable`.
+
+```dart
+final state = await hardening.setInteractionProtection(
+  const InteractionProtection(
+    hideOverlays: true,
+    filterObscuredTouches: true,
+    restrictAccessibility: true,
+  ),
+);
+// state.overlaysHidden, state.obscuredTouchesFiltered,
+// state.accessibilityRestricted, state.unavailable
+await hardening.setInteractionProtection(InteractionProtection.off);
+```
+
+Each call replaces the previous request.
+
+| Option | Android | iOS | `unavailable` reasons |
+| --- | --- | --- | --- |
+| `hideOverlays` | `Window.setHideOverlayWindows(true)`, API 31+. Hides non-system overlay windows. The library merges the normal permission `HIDE_OVERLAY_WINDOWS`. | Nothing applied | `apiLevel`, `noActivity`, `permission` (your manifest removed `HIDE_OVERLAY_WINDOWS`); iOS `platform` |
+| `filterObscuredTouches` | `filterTouchesWhenObscured` on the activity's decor view. | Nothing applied | `noActivity`; iOS `platform` |
+| `restrictAccessibility` | Marks the decor view as accessibility data sensitive, API 34+. The platform also blocks injected gestures from API 36. | Nothing applied | `apiLevel`, `noActivity`; iOS `platform` |
+
+- On API 34+ the platform treats a view that filters obscured touches as accessibility data sensitive, so `accessibilityRestricted` can be `true` when you requested only `filterObscuredTouches`.
+- `restrictAccessibility` (and, on API 34+, `filterObscuredTouches`) can affect UI test tools and assistive or password apps that are not declared accessibility tools. Test these flows before release.
+- Turning an option off, or detaching the activity, restores the original value. A request made without an activity is applied on attach.
+- `restrictAccessibility` does not block screenshots taken by an accessibility service. Combine it with `blockCapture`.
+- Dialogs and other native windows need their own handling.
+- Turning `hideOverlays` off shows overlays again only if the kit hid them. If your app had already hidden them, the kit leaves that setting.
+- `overlaysHidden: true` means that the window asks the system to hide overlays; an app cannot see whether the system did. On an API 34 emulator the platform left an overlay visible after a rotation that recreated the activity. On API 34 only, the kit therefore repeats the request 1 and 3 seconds after the activity resumes. This hid the overlay in 95 of 98 emulator runs with rotations or a landscape launch, after up to about 3.5 seconds in the runs that recorded the time. In the other 3, all landscape launches under heavy load, it was still visible after 8 seconds or more. Each repeat can show overlays for about one frame. Use `filterObscuredTouches` together with `hideOverlays`: it dropped the touches that an overlay obscured in that time.
+- **Flutter widgets are covered.** Flutter exposes its widgets to accessibility services as virtual nodes below its own view, and the flag on the decor view also applies to them. On emulators, a service that is not a declared accessibility tool could not read or click Flutter or native controls on API 34, 35, 36.1, and 37.1. Its injected gestures still reached the app on API 34 and 35, and were blocked on API 36.1 and 37.1. A declared accessibility tool and `uiautomator` kept full access in every case. Not checked: API 36.0, physical devices, manufacturer builds, platform views, and add-to-app screens.
+
 ## Migrating from 0.2.x
 
 0.3.0 was never released; 0.4.0 contains its screen-protection redesign together with the integrity monitor. Android consumers must move to AGP 9.0.1 or later, `compileSdk` 36, and min SDK 24; Flutter consumers need Flutter 3.47.8 / Dart 3.13.7 (see [Requirements](#requirements)).
@@ -403,11 +478,11 @@ The list is empty when every requested option was applied. Entries are `<option>
 | `setScreenProtectionEnabled(false)` | `setScreenProtection(ScreenProtection.off)` |
 | Recommended for sensitive flows | `ScreenProtection(blockCapture: true, obscureWhileCaptured: true, obscureAppSwitcher: true)` and check `state.unavailable` |
 
-**Events and integrity checks.** `stream` still works in 0.4.0 as a `@Deprecated` alias of `screenEvents`, and it is removed in 0.5.0. Native `startObserving` / `stopObserving` now cover screen events only.
+**Events and integrity checks.** `stream` was a `@Deprecated` alias of `screenEvents` in 0.4.0 and is removed in 0.5.0. Native `startObserving` / `stopObserving` now cover screen events only.
 
 | 0.2.x | 0.4.0 |
 | --- | --- |
-| `kit.stream.listen(...)` | `kit.screenEvents.listen(...)` (`stream` still works, deprecated) |
+| `kit.stream.listen(...)` | `kit.screenEvents.listen(...)` (`stream` is removed in 0.5.0) |
 | Periodic `snapshot()` in app code | `kit.integrityEvents(IntegrityMonitorConfig(interval: ...)).listen(...)`; keep `snapshot()` for one-off reads |
 | `snapshot()` before a sensitive action | unchanged, or `checkIntegrityNow()` while monitoring |
 

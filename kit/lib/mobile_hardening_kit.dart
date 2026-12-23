@@ -5,12 +5,14 @@ import 'package:flutter/services.dart';
 import 'src/hardening_signal.dart';
 import 'src/integrity_monitor_config.dart';
 import 'src/integrity_report.dart';
+import 'src/interaction_protection.dart';
 import 'src/screen_protection.dart';
 import 'src/shared_event_stream.dart';
 
 export 'src/hardening_signal.dart';
 export 'src/integrity_monitor_config.dart';
-export 'src/integrity_report.dart';
+export 'src/integrity_report.dart' hide validateIntegrityChallenge;
+export 'src/interaction_protection.dart';
 export 'src/screen_protection.dart';
 
 /// Client-side integrity observations for Android and iOS.
@@ -51,9 +53,21 @@ class MobileHardeningKit {
   /// Takes a foreground point-in-time assessment without changing either
   /// shared event stream. Baseline validation and copying happen before the
   /// platform call begins.
+  ///
+  /// The checks need window focus on Android and an active app on iOS. The
+  /// platform waits up to 2 seconds for it, so this can be called at startup.
+  /// Without it these checks are unavailable with the reason `app_not_active`;
+  /// call this again later.
+  ///
+  /// [challenge] is an optional server nonce of 16 to 128 base64url
+  /// characters; an invalid one throws a [FormatException] before the platform
+  /// call. It is echoed in [IntegrityReport.challenge] and covered by
+  /// [IntegrityReport.payloadSha256].
   Future<IntegrityReport> report({
     IntegrityBaseline baseline = const IntegrityBaseline(),
+    String? challenge,
   }) async {
+    validateIntegrityChallenge(challenge);
     final baselineMap = baseline.toMap();
     final raw = await _methods.invokeMapMethod<Object?, Object?>(
       'report',
@@ -64,12 +78,13 @@ class MobileHardeningKit {
           growable: false,
         ),
         'baseline': baselineMap,
+        'challenge': ?challenge,
       },
     );
     if (raw == null) {
       throw const FormatException('Native report returned no value');
     }
-    return IntegrityReport.fromMap(raw);
+    return IntegrityReport.fromMap(raw, challenge: challenge);
   }
 
   /// Reports whether a location the platform already holds is marked as mock.
@@ -124,10 +139,6 @@ class MobileHardeningKit {
   /// on this and every other kit instance, share one native subscription, which
   /// is cancelled when the last listener cancels. Heuristic and report-only.
   Stream<HardeningSignal> get screenEvents => _screenShared.stream;
-
-  /// Deprecated alias of [screenEvents].
-  @Deprecated('Use screenEvents; removed in 0.5.0')
-  Stream<HardeningSignal> get stream => screenEvents;
 
   /// Runs the runtime integrity monitor while the returned stream has
   /// listeners and emits only findings that are new, changed, or cleared.
@@ -224,6 +235,39 @@ class MobileHardeningKit {
       throw const FormatException('setScreenProtection returned no state');
     }
     return ScreenProtectionState.fromMap(result);
+  }
+
+  /// Applies opt-in protection against overlay, tapjacking, and accessibility
+  /// abuse, and reports what the platform applied.
+  ///
+  /// Each call replaces the previous request; pass [InteractionProtection.off]
+  /// to clear it. Requested options the platform cannot apply are listed in
+  /// [InteractionProtectionState.unavailable] as `<option>:<reason>`.
+  /// Independent of [setScreenProtection], the event streams, the monitor, and
+  /// [report].
+  ///
+  /// Android: `hideOverlays` needs API 31+ (`apiLevel`); the library merges the
+  /// `HIDE_OVERLAY_WINDOWS` permission. `filterObscuredTouches` applies to the
+  /// decor view of the attached window, so dialogs and separate native windows
+  /// need their own handling. `restrictAccessibility` needs API 34+
+  /// (`apiLevel`) and blocks injected gestures from API 36. With no activity,
+  /// options are reported `noActivity` and applied on attach.
+  ///
+  /// iOS: nothing is applied; every requested option is listed as
+  /// `<option>:platform`.
+  ///
+  /// Best-effort mitigation, not a security boundary.
+  Future<InteractionProtectionState> setInteractionProtection(
+    InteractionProtection protection,
+  ) async {
+    final result = await _methods.invokeMapMethod<Object?, Object?>(
+      'setInteractionProtection',
+      protection.toMap(),
+    );
+    if (result == null) {
+      throw const FormatException('setInteractionProtection returned no state');
+    }
+    return InteractionProtectionState.fromMap(result);
   }
 }
 

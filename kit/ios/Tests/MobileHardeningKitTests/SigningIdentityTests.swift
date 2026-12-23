@@ -340,13 +340,16 @@ final class SigningIdentityTests: XCTestCase {
     XCTAssertThrowsError(try IntegrityBaseline(iosTeamIdentifiers: nine).validate())
   }
 
-  func testReportCarriesTheSigningCheckLast() {
+  func testReportCarriesTheSigningCheck() {
     let probe = FakeProbe()
     probe.files["/tmp/App.app/App"] = signed(expected)
     let kit = MobileHardeningKit(probe: probe, secureContainer: FakeSecureContainer())
     let done = expectation(description: "report")
     kit.report(baseline: IntegrityBaseline(iosTeamIdentifiers: [expected])) { result in
-      XCTAssertEqual(try? result.get().checks.last?.outcome, .notDetected)
+      let check = try? result.get().checks.first {
+        $0.id == "ios.signing_identity.matches_expected"
+      }
+      XCTAssertEqual(check?.outcome, .notDetected)
       done.fulfill()
     }
     wait(for: [done], timeout: 2)
